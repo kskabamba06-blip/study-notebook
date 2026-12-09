@@ -3277,7 +3277,8 @@ async function makeQuiz() {
       `\nPictures: if a question is about a picture, diagram, graph, map, table or figure in a PDF or image source, add the key ` +
       `"image": {"source": <source number>, "page": <page number in that file, starting at 1; use 1 for an image file>, ` +
       `"box": [ymin, xmin, ymax, xmax]} where box is where that figure is on the page, scaled 0-1000. ` +
-      `Only add "image" when the question really needs that picture, and leave it out for every other question.` }] }],
+      `Only add "image" when the question really needs that picture, and leave it out for every other question. ` +
+      `Never add a picture that shows the answer or gives it away, like a table or worksheet with the answers already filled in.` }] }],
       null, out, n, null, "📄 My sources", srcs);
   } catch (e) {
     out.innerHTML = errorBox(e.message);
@@ -3972,7 +3973,7 @@ async function startHomework(isExam) {
 }
 
 let exam = null;
-// opt (used by the Final exam): box, count, labelOf(q, i), alive(), onCtl(ctl), setBusy(v), result(info)
+// opt (used by the Final exam): box, count, labelOf(q, i), alive(), onCtl(ctl), setBusy(v), result(info), noPictures
 async function runExam(parts, system, label, opt) {
   opt = opt || {};
   const box = opt.box || $("hw-quiz");
@@ -3987,7 +3988,8 @@ async function runExam(parts, system, label, opt) {
     const objs = extractObjects(text).filter(validQuestion);
     while (questions.length < objs.length) {
       const q = objs[questions.length];
-      if (q.image && (opt.labelOf ? labelOf(q, questions.length) === SOURCES_LABEL : hw.subject === "__sources")) {
+      // The Final exam never shows cut-outs of your files: they can give the answer away.
+      if (q.image && !opt.noPictures && hw.subject === "__sources") {
         const src = srcs[(Number(q.image.source) || 1) - 1];
         if (src && src.kind === "file") q._srcId = src.id; else delete q.image;
       } else delete q.image;
@@ -4162,10 +4164,8 @@ function finalPrompt(plan) {
   t += `In each section, make about 60% of the questions at the student's level, 25% on their weak topics and recent mistakes, and 15% a little harder.\n` +
     `Language: write everything in ${lang}.\nEach question has exactly 4 options and one correct answer, plus a short explanation that teaches why it's right.\n` +
     QUESTION_FORMAT + `\nAlso add the key "subject" to every question, as described above.`;
-  if (plan.some(p => p.files)) t += `\nPictures: if a question in the "My sources" section is about a picture, diagram, graph, map, table or figure in a PDF or image source, add the key ` +
-    `"image": {"source": <source number>, "page": <page number in that file, starting at 1; use 1 for an image file>, ` +
-    `"box": [ymin, xmin, ymax, xmax]} where box is where that figure is on the page, scaled 0-1000. ` +
-    `Only add "image" when the question really needs that picture, and leave it out for every other question.`;
+  if (plan.some(p => p.files)) t += `\nThe student can't see their files during the exam, so every "My sources" question must make sense on its own: ` +
+    `don't refer to a table, figure, picture or page (no "according to the table"), and put any facts the question needs into the question itself, without giving away the answer.`;
   return t;
 }
 
@@ -4260,7 +4260,7 @@ async function startFinal(c) {
     if (run !== finalRun) return;
     const system = PRACTICE_SYSTEM + (files ? ' Questions in the "My sources" section must come only from the student\'s attached sources.' : "");
     await runExam(parts, system, plan[0].label, {
-      box: $("final-quiz"), count: c.count, alive: () => run === finalRun,
+      box: $("final-quiz"), count: c.count, alive: () => run === finalRun, noPictures: true,
       labelOf: (q, i) => finalLabelOf(plan, q, i),
       onCtl: ctl => { finalExam = ctl; }, setBusy: v => { finalBusy = v; },
       result: info => finalReport(plan, info),
