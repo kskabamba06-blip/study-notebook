@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy - Study Notebook</title>
+<meta name="theme-color" content="#4f6bff">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<style>
+  :root { --text: #141a2e; --muted: #687089; --line: #e4e7f0; --bg: #f3f5fb; --panel: #fff; --accent: #4f6bff; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --text: #e9ecf8; --muted: #98a0bd; --line: #262c47; --bg: #0b0e1a; --panel: #141829; --accent: #8fa0ff; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, -apple-system, "Noto Sans Arabic", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 18px 60px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 8px 26px 22px; margin-bottom: 22px; }
+  h1 { font-size: 28px; margin: 18px 0 2px; }
+  h2 { font-size: 19px; margin: 24px 0 6px; }
+  p, li { margin: 6px 0; }
+  ul { padding-inline-start: 22px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .back { display: inline-block; padding: 9px 16px; border-radius: 12px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a class="back" href="./">← Study Notebook</a><a href="#ar" lang="ar">العربية</a></div>
+
+  <section class="card" lang="en" dir="ltr">
+    <h1>Privacy</h1>
+    <p class="muted">Last updated: 9 December 2026</p>
+    <p>Study Notebook runs in your browser. It has no server of its own, no accounts, no ads and no tracking.</p>
+
+    <h2>What stays on your device</h2>
+    <ul>
+      <li>Your Gemini API key, your files and notes, your chats, your progress and your settings are saved only in this browser on this device.</li>
+      <li>Nobody else can see them, including the people who made Study Notebook.</li>
+      <li>You can delete them at any time in Settings › My data, or by clearing this website's data in your browser.</li>
+    </ul>
+
+    <h2>What leaves your device, and where it goes</h2>
+    <ul>
+      <li><b>Google Gemini:</b> when you ask something, or make a summary, flashcards, a quiz or a lesson, your question and the files you ticked go straight from your browser to Google's Gemini API, using your own key. The same happens when the app translates its menus into a new language. Google's <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">Gemini API terms</a> and <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">privacy policy</a> apply. With a free key, Google may use what you send to improve its products, and people may review it, so don't upload private or sensitive information.</li>
+      <li><b>Wikimedia Commons:</b> when the app shows a picture, it searches Wikimedia Commons with a few words about the topic.</li>
+      <li><b>Google Fonts:</b> the app's font is loaded from Google Fonts.</li>
+      <li><b>Read aloud:</b> uses your browser's voices. Some of them work through your browser maker's online service.</li>
+      <li><b>GitHub Pages:</b> this website is hosted on GitHub Pages, which may keep basic visit logs, such as IP addresses, for security.</li>
+    </ul>
+
+    <h2>Age</h2>
+    <p>Google's rules say you need to be 18 or older to use a Gemini API key.</p>
+
+    <h2>Contact</h2>
+    <p>Questions or problems? Open an issue on the project's <a href="https://github.com/kskabamba06-blip/study-notebook/issues" target="_blank" rel="noopener">GitHub page</a>.</p>
+  </section>
+
+  <section class="card" id="ar" lang="ar" dir="rtl">
+    <h1>الخصوصية</h1>
+    <p class="muted">آخر تحديث: 9 ديسمبر 2026</p>
+    <p>يعمل دفتر المذاكرة داخل متصفحك. ليس له خادم خاص به، ولا حسابات، ولا إعلانات، ولا تتبّع.</p>
+
+    <h2>ما يبقى على جهازك</h2>
+    <ul>
+      <li>مفتاح Gemini API وملفاتك وملاحظاتك ومحادثاتك وتقدّمك وإعداداتك تُحفظ فقط في هذا المتصفح على هذا الجهاز.</li>
+      <li>لا أحد غيرك يستطيع رؤيتها، ولا حتى صانعو دفتر المذاكرة.</li>
+      <li>يمكنك حذفها في أي وقت من الإعدادات › بياناتي، أو بمسح بيانات هذا الموقع من متصفحك.</li>
+    </ul>
+
+    <h2>ما يخرج من جهازك وإلى أين</h2>
+    <ul>
+      <li><b>Google Gemini:</b> عندما تسأل، أو تطلب ملخصاً أو بطاقات أو اختباراً أو درساً، يُرسَل سؤالك والملفات التي اخترتها مباشرة من متصفحك إلى Gemini API من Google باستخدام مفتاحك. ويحدث الشيء نفسه عندما يترجم التطبيق قوائمه إلى لغة جديدة. تنطبق <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">شروط Gemini API</a> و<a href="https://policies.google.com/privacy" target="_blank" rel="noopener">سياسة الخصوصية</a> من Google. مع المفتاح المجاني قد تستخدم Google ما ترسله لتحسين منتجاتها وقد يراجعه أشخاص، لذلك لا ترفع معلومات خاصة أو حساسة.</li>
+      <li><b>ويكيميديا كومنز:</b> عندما يعرض التطبيق صورة، يبحث في ويكيميديا كومنز ببضع كلمات عن الموضوع.</li>
+      <li><b>خطوط Google:</b> يُحمَّل خط التطبيق من Google Fonts.</li>
+      <li><b>القراءة بصوت عالٍ:</b> تستخدم أصوات متصفحك، وبعضها يعمل عبر خدمة الشركة المصنّعة للمتصفح على الإنترنت.</li>
+      <li><b>GitHub Pages:</b> هذا الموقع مستضاف على GitHub Pages، وقد تحتفظ بسجلات زيارة بسيطة مثل عناوين IP لأغراض الأمان.</li>
+    </ul>
+
+    <h2>العمر</h2>
+    <p>تشترط قواعد Google أن يكون عمرك 18 سنة أو أكثر لاستخدام مفتاح Gemini API.</p>
+
+    <h2>التواصل</h2>
+    <p>لديك سؤال أو مشكلة؟ افتح بلاغاً في <a href="https://github.com/kskabamba06-blip/study-notebook/issues" target="_blank" rel="noopener">صفحة المشروع على GitHub</a>.</p>
+  </section>
+</main>
+</body>
+</html>
