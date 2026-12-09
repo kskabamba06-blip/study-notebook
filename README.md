@@ -2,7 +2,7 @@
 
 Your AI study buddy in the browser. Add your files and notes, then chat about them, learn them step by step, and make summaries, flashcards and quizzes. You can also practise any lesson and do homework or a timed exam. It works in English, Arabic and many other languages.
 
-**Open it:** https://kskabamba06-blip.github.io/study-notebook/
+**Open it:** https://studynotebook.pages.dev/
 
 ## How it works
 
