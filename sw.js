@@ -1,6 +1,6 @@
 // Study Notebook offline support: keeps the app's own files so it opens without internet.
 // Questions to the AI, fonts and pictures always go straight to the internet.
-const CACHE = "sn-d071b79aa8";
+const CACHE = "sn-eb166837d3";
 const FILES = ["./", "pdf.min.js", "pdf.worker.min.js", "manifest.webmanifest", "privacy.html",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png"];
 
