@@ -2984,6 +2984,7 @@ function cleanLessonPage(o, srcs) {
   }
   const c = o.check;
   if (c && validQuestion(c)) {
+    tidyQuestion(c);
     const options = c.options.slice(0, 6).map(x => str(String(x), 300));
     p.check = { question: str(String(c.question), 800), options, correct: Math.max(0, Math.min(options.length - 1, Math.round(Number(c.correct) || 0))), explanation: str(c.explanation, 800) };
   }
@@ -3468,11 +3469,7 @@ async function makeQuiz() {
     await streamQuestions([{ role: "user", parts: [...(await readySourceParts()), { text:
       `Make a ${level} multiple-choice quiz with ${n} questions based only on these sources. ` +
       `Each question has exactly 4 options, one correct, and a one-sentence explanation that mentions the source.\n` + QUESTION_FORMAT +
-      `\nPictures: if a question is about a picture, diagram, graph, map, table or figure in a PDF or image source, add the key ` +
-      `"image": {"source": <source number>, "page": <page number in that file, starting at 1; use 1 for an image file>, ` +
-      `"box": [ymin, xmin, ymax, xmax]} where box is where that figure is on the page, scaled 0-1000. ` +
-      `Only add "image" when the question really needs that picture, and leave it out for every other question. ` +
-      `Never add a picture that shows the answer or gives it away, like a table or worksheet with the answers already filled in.` }] }],
+      "\n" + PICTURE_RULE }] }],
       null, out, n, null, "📄 My sources", srcs);
   } catch (e) {
     out.innerHTML = errorBox(e.message);
@@ -3535,9 +3532,12 @@ function pageCanvas(src, pageNum) {
       }
       const img = new Image();
       await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("bad image")); img.src = `data:${src.mime};base64,${src.data}`; });
+      // Big phone photos are drawn smaller: iPhones can't draw a picture over about 16 million pixels and show it blank.
+      // The box is in 0-1000 steps, so the size doesn't change which part gets cut out.
+      const k = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
       const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-      canvas.getContext("2d").drawImage(img, 0, 0);
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * k)); canvas.height = Math.max(1, Math.round(img.naturalHeight * k));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
       return canvas;
     })();
     pageImages[key].catch(() => { delete pageImages[key]; });
@@ -3563,7 +3563,9 @@ function cropBox(canvas, box) {
   const out = document.createElement("canvas");
   out.width = Math.max(1, Math.round(x1 - x0)); out.height = Math.max(1, Math.round(y1 - y0));
   out.getContext("2d").drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 0, 0, out.width, out.height);
-  return out.toDataURL("image/jpeg", 0.9);
+  const url = out.toDataURL("image/jpeg", 0.9);
+  out.width = out.height = 0; // free the cut-out's memory straight away (phones have little room for pictures)
+  return url;
 }
 
 async function questionPicture(q) {
@@ -3596,6 +3598,25 @@ function extractObjects(text) {
 }
 
 function validQuestion(q) { return q && q.question && Array.isArray(q.options) && q.options.length >= 2; }
+
+// Words that came out stuck together, like "cells,which", "cell.The" or "الخلية،وهي", get their missing space back.
+// Invisible "zero-width" spaces between letters (copied from some PDFs) become real spaces.
+const LETTER = "[\\p{Script=Latin}\\p{Script=Arabic}]";
+const ZW_GAP = new RegExp(`(${LETTER})[\\u200B\\u2060\\uFEFF]+(?=${LETTER})`, "gu");
+function tidyText(s) {
+  if (typeof s !== "string") return s;
+  return s
+    .replace(ZW_GAP, "$1 ")
+    .replace(/([،؛؟])(?=\p{L})/gu, "$1 ")
+    .replace(/(\p{L})([,;!?])(?=\p{L})/gu, "$1$2 ")
+    .replace(/(\p{Ll}{2})\.(?=\p{Lu}\p{Ll})/gu, "$1. ");
+}
+function tidyQuestion(q) {
+  q.question = tidyText(String(q.question));
+  q.options = q.options.map(o => tidyText(String(o)));
+  if (typeof q.explanation === "string") q.explanation = tidyText(q.explanation);
+  return q;
+}
 
 // Letters on the answer buttons (Arabic letters when the app is in Arabic).
 function optLetter(i) {
@@ -3747,7 +3768,7 @@ async function streamQuestions(contents, system, out, total, extraButtons, label
   const qz = createQuiz(out, total, extraButtons, label);
   let shown = 0;
   const onText = (text) => {
-    const objs = extractObjects(text).filter(validQuestion);
+    const objs = extractObjects(text).filter(validQuestion).map(tidyQuestion);
     while (shown < objs.length) {
       const q = objs[shown++];
       if (q.image && srcs) {
@@ -3766,7 +3787,18 @@ async function streamQuestions(contents, system, out, total, extraButtons, label
 const QUESTION_FORMAT = "Output format: JSON Lines. Write each question as one JSON object on its own line, with keys " +
   '"question" (string), "options" (array of exactly 4 strings), "correct" (index 0-3 of the right option), "explanation" (string) ' +
   'and "topic" (a short name, in English, of the topic it tests, like "Fractions" or "Chemical reactions"). ' +
-  "Write nothing else: no intro, no array brackets, no code fences.";
+  "Write nothing else: no intro, no array brackets, no code fences.\n" +
+  "Write clean text with one space between every two words. Files and photos of pages often have words stuck together with no space " +
+  "between them (in Arabic and in English): never copy that, always separate the words.\n" +
+  'Every question must make sense from its own words. Never refer to a picture, figure, graph, map or table the student can\'t see, ' +
+  'unless this request lets you attach it with the "image" key.';
+
+// For questions made from the student's files: they can point at a figure in a PDF or picture, and the app shows that part of the page.
+const PICTURE_RULE = `Pictures: if a question is about a picture, diagram, graph, map, table or figure in a PDF or image source, add the key ` +
+  `"image": {"source": <source number>, "page": <page number in that file, starting at 1; use 1 for an image file>, ` +
+  `"box": [ymin, xmin, ymax, xmax]} where box is where that figure is on the page, scaled 0-1000. ` +
+  `Only add "image" when the question really needs that picture, and leave it out for every other question. ` +
+  `Never add a picture that shows the answer or gives it away, like a table or worksheet with the answers already filled in.`;
 
 // ---------- Practice by subject ----------
 // Every subject's lessons, grouped in units, from the basics to harder ones: [emoji, unit, [lessons]]
@@ -4130,6 +4162,8 @@ function hwPrompt(isExam) {
     : `Spend about 60% of the questions on their weak topics and recent mistakes, 20% on review at their level, and 20% a little harder to stretch them. ` +
       `If they have no history, use a mix of easy and medium questions.\n`;
   t += `Language: write everything in ${lang}.\nEach question has exactly 4 options and one correct answer, plus a short explanation that teaches why it's right.\n` + QUESTION_FORMAT;
+  // Questions from the student's files can show the figure they're about (this line was missing, so those questions came without their picture).
+  if (hw.subject === "__sources") t += "\n" + PICTURE_RULE;
   return t;
 }
 
@@ -4189,7 +4223,7 @@ async function runExam(parts, system, label, opt) {
   box.innerHTML = `<div class="writing"><span class="spinner"></span><span>Preparing your exam...</span> <b id="ex-prog" data-notr>0 / ${want}</b></div>`;
   const srcs = activeSources();
   const onText = (text) => {
-    const objs = extractObjects(text).filter(validQuestion);
+    const objs = extractObjects(text).filter(validQuestion).map(tidyQuestion);
     while (questions.length < objs.length) {
       const q = objs[questions.length];
       // The Final exam never shows cut-outs of your files: they can give the answer away.
