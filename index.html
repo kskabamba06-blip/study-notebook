@@ -662,6 +662,7 @@
   .model-row button { white-space: nowrap; }
   .set-note { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
   .set-note.friend-note { color: var(--good); font-weight: 500; }
+  .local-get { margin-top: 10px; }
   ol.share-steps { margin: 0 0 18px; padding-inline-start: 22px; display: grid; gap: 8px; font-size: 14.5px; line-height: 1.5; }
   ol.share-steps li::marker { color: var(--accent); font-weight: 700; }
   #share-hint { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); font-size: 13.5px; line-height: 1.5; }
@@ -1286,6 +1287,13 @@
           <label for="speed-select">Answer speed</label>
           <select id="speed-select"><option value="fast">⚡ Fastest</option><option value="balanced">⚖️ Balanced</option><option value="smart">🧠 Smartest (slower)</option></select>
           <p class="set-note">Fastest is best for everyday studying. Pick Smartest for hard maths or long homework.</p>
+          <div id="local-ai" hidden>
+            <label for="local-select">Chrome's built-in AI (free, no key)</label>
+            <select id="local-select"><option value="backup">Use it when Gemini runs out or there's no key</option><option value="always">Always use it instead of Gemini</option><option value="off">Don't use it</option></select>
+            <p class="set-note" id="local-note"></p>
+            <button id="btn-local-get" class="local-get" hidden><i data-ico="download"></i><span>Download Chrome's AI</span></button>
+            <button id="btn-local-link" class="local-get" hidden><i data-ico="copy"></i><span>Copy the link to open in Chrome</span></button>
+          </div>
         </div>
         <div class="set-sec" id="sec-mode">
           <h4>AI personality</h4>
@@ -2200,15 +2208,496 @@ function msToPacificMidnight() {
   return ((24 - g("hour")) * 3600 - g("minute") * 60 - g("second")) * 1000;
 }
 
+// ---------- Chrome's built-in AI: a free backup that runs on this computer (local AI) ----------
+// Desktop Chrome 148 and newer has a small Gemini model built in (the "Prompt API"). It needs no key and no internet,
+// but it's weaker than Gemini, and it only writes English, Spanish, Japanese, German and French. For other languages,
+// like Arabic, the app asks it in English and translates with Chrome's built-in translator.
+// Phones and other browsers don't have it, so there nothing here runs and the app works exactly as before.
+// To take it out: delete this block and the lines marked "local AI".
+const LOCAL_LANGS = ["en", "es", "ja", "de", "fr"];
+const LOCAL_KEEP_KEYS = new Set(["search", "svg", "source", "page", "box", "correct", "image", "type", "id"]); // JSON fields that are not words to translate
+let localAvail = null;      // what Chrome said last: "available", "downloadable", "downloading" or "unavailable"
+let localTold = false;      // told the student once that Chrome's AI answered instead of Gemini
+const localTranslators = {};
+const pdfTextCache = {};
+
+function localAiExists() { return typeof self.LanguageModel !== "undefined" && typeof LanguageModel.create === "function"; }
+function localAiMode() { const m = localStorage.getItem("sn.local"); return m === "off" || m === "always" ? m : "backup"; }
+function localAiOn() { return localAiExists() && localAiMode() !== "off" && !!localAvail && localAvail !== "unavailable"; }
+function localOpts(lang, withImages) {
+  const inputs = [{ type: "text", languages: lang === "en" ? ["en"] : ["en", lang] }];
+  if (withImages) inputs.push({ type: "image" });
+  return { expectedInputs: inputs, expectedOutputs: [{ type: "text", languages: [lang] }] };
+}
+async function localCheck() {
+  if (!localAiExists()) return (localAvail = "unavailable");
+  try { localAvail = await LanguageModel.availability(localOpts("en")); } catch (e) { localAvail = "unavailable"; }
+  return localAvail;
+}
+function localDownloadWatcher(label, onPct) {
+  return (m) => m.addEventListener("downloadprogress", (e) => {
+    const pct = Math.round((e.loaded || 0) * 100);
+    if (onPct) onPct(pct); else setStatus(label, pct + "%");
+  });
+}
+function localErr(e, what) {
+  const n = e && e.name;
+  if (n === "NotAllowedError") return new Error("Chrome's built-in AI needs a one-time download first. Open Settings, then AI and key, and press \"Download Chrome's AI\".");
+  if (n === "QuotaExceededError") return new Error("That's too much for Chrome's built-in AI at once. Tick fewer files, or ask about a smaller part.");
+  if (n === "NotSupportedError") return new Error("Chrome's built-in AI can't do this on this computer" + (what ? " (" + what + ")" : "") + ".");
+  return new Error("Chrome's built-in AI didn't answer. (" + ((e && e.message) || e) + ")");
+}
+
+// Answers like "N/A", "unknown" or "-" mean Chrome's AI didn't find the answer. They are never shown
+// (the translator turns "N/A" into "نا"). Note: "Na" (sodium) is a real answer, so it isn't here.
+const LOCAL_BLANK = /^(n\s*\/\s*a|n\.\s*a\.?|not (available|applicable|provided|specified|mentioned|given|stated|found|known|included|listed)( in the (sources?|texts?|files?|documents?|passages?))?|not in the (sources?|texts?|files?|documents?|passages?)|unknown|null|undefined|nil|tbd|tba|no (answer|information|info|data)( (available|provided|given))?|information not (available|provided|given)|[-\u2013\u2014_.\u2026?\s]*|\u0646\u0627|\u0644\u0627 \u064a\u0646\u0637\u0628\u0642|\u0644\u0627 \u064a\u0648\u062c\u062f|\u0644\u0627 \u062a\u0648\u062c\u062f( \u0645\u0639\u0644\u0648\u0645\u0627\u062a| \u0625\u062c\u0627\u0628\u0629)?|\u063a\u064a\u0631 (\u0645\u062a\u0648\u0641\u0631|\u0645\u062a\u0627\u062d|\u0645\u0639\u0631\u0648\u0641|\u0645\u062d\u062f\u062f|\u0645\u0630\u0643\u0648\u0631|\u0645\u0648\u062c\u0648\u062f)\u0629?)$/i;
+const LOCAL_CORE = new Set(["front", "back", "question", "options", "title", "body", "lesson", "answer"]); // without these an item is useless
+function localBlank(s) {
+  return typeof s === "string" && LOCAL_BLANK.test(s.trim().replace(/^["'\u201c\u201d\u00ab(\[]+|["'\u201c\u201d\u00bb)\].:]+$/g, "").trim());
+}
+// Takes out blank answers. An item missing a main part (like the back of a flashcard) is dropped;
+// a blank extra (like a caption) is just left out. Returns null when the whole thing is unusable.
+function localClean(v, key) {
+  if (typeof v === "string") return LOCAL_KEEP_KEYS.has(key) || !localBlank(v) ? v : null;
+  if (Array.isArray(v)) {
+    const out = [];
+    for (const x of v) {
+      const c = localClean(x, key);
+      if (c === null) { if (typeof x === "string") return null; continue; } // a blank option spoils the question
+      out.push(c);
+    }
+    return out;
+  }
+  if (v && typeof v === "object") {
+    const out = {};
+    for (const k of Object.keys(v)) {
+      const c = localClean(v[k], k);
+      if (c === null) { if (LOCAL_CORE.has(k)) return null; continue; }
+      out[k] = c;
+    }
+    return out;
+  }
+  return v;
+}
+function localNoAnswer() {
+  return new Error("Chrome's built-in AI couldn't find the answers in your file. It's much weaker than Gemini, especially with long, scanned or Arabic files. Try a smaller file, or use Gemini: add your free Gemini key in Settings, or wait until its free questions come back.");
+}
+function localCantRead() {
+  return new Error("Chrome's built-in AI can't read your file on this computer. It's a scanned PDF or a picture, and Chrome's AI here can't read pictures. Gemini can: add your free Gemini key in Settings, or wait until its free questions come back.");
+}
+// For answers written as JSON Lines (quizzes, lessons): drops the lines with blank answers, and counts them.
+function localCleanLines(text, count) {
+  const lines = String(text).split("\n");
+  const out = [];
+  for (const line of lines) {
+    const t = line.trim().replace(/,\s*$/, "");
+    if (t.startsWith("{") && t.endsWith("}")) {
+      let v = null;
+      try { v = JSON.parse(t); } catch (e) {}
+      if (v && typeof v === "object" && localClean(v, "") === null) { if (count) count.bad++; continue; }
+      if (v && count) count.good++;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+// The language the answer should be in, as a code like "ar" or "en".
+function localAnswerLang(contents, system) {
+  if (settings.lang !== "Auto") return LANG_CODES[settings.lang] || "en";
+  const last = [...contents].reverse().find(c => c.role === "user");
+  const texts = last ? last.parts.filter(p => typeof p.text === "string").map(p => p.text) : [];
+  // In the chat, the answer follows what the student typed; everywhere else it follows the sources too.
+  const typed = system === CHAT_SYSTEM ? texts.filter(t => !t.startsWith("=== SOURCE")) : texts;
+  return guessLangCode(typed.join(" ").slice(0, 4000));
+}
+function localLangName(code) {
+  const name = Object.keys(LANG_CODES).find(k => LANG_CODES[k] === code);
+  return name || code;
+}
+
+// Chrome's translator, for languages the built-in AI can't write itself.
+async function localTranslator(from, to, status) {
+  const key = from + ">" + to;
+  if (!localTranslators[key]) {
+    localTranslators[key] = (async () => {
+      if (typeof self.Translator === "undefined") throw new Error("Chrome's built-in AI can't write in " + localLangName(from === "en" ? to : from) + " in this browser.");
+      const a = await Translator.availability({ sourceLanguage: from, targetLanguage: to });
+      if (a === "unavailable") throw new Error("Chrome can't translate " + localLangName(from) + " to " + localLangName(to) + " on this computer.");
+      try {
+        return await Translator.create({ sourceLanguage: from, targetLanguage: to, monitor: localDownloadWatcher(status || "Downloading Chrome's translator...") });
+      } catch (e) { throw localErr(e); }
+    })();
+    localTranslators[key].catch(() => { delete localTranslators[key]; });
+  }
+  return localTranslators[key];
+}
+// Translates text in small pieces, keeping blank lines, list markers and headings as they are.
+async function localTranslate(tr, text) {
+  const lines = String(text).split("\n");
+  const out = [];
+  for (const line of lines) out.push(await localTranslateLine(tr, line));
+  return out.join("\n");
+}
+async function localTranslateLine(tr, line) {
+  if (!/\p{L}/u.test(line)) return line;
+  const m = line.match(/^(\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)?)(.*)$/);
+  const lead = m ? m[1] : "", body = m ? m[2] : line;
+  // [[image: words]] stays in English: it's a search for a picture, not text for the student.
+  const pieces = body.split(/(\[\[image:[^\]]*\]\])/i);
+  let done = "";
+  for (const p of pieces) {
+    if (!p) continue;
+    if (/^\[\[image:/i.test(p) || !/\p{L}/u.test(p)) { done += p; continue; }
+    try { done += await tr.translate(p); } catch (e) { done += p; }
+  }
+  return lead + done;
+}
+async function localTranslateJson(tr, v, key) {
+  if (typeof v === "string") return LOCAL_KEEP_KEYS.has(key) ? v : localTranslate(tr, v);
+  if (Array.isArray(v)) { const out = []; for (const x of v) out.push(await localTranslateJson(tr, x, key)); return out; }
+  if (v && typeof v === "object") {
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = await localTranslateJson(tr, v[k], k);
+    return out;
+  }
+  return v;
+}
+// Translates the answer while it is being written. Code blocks (like drawings) stay as they are,
+// JSON objects (quiz questions, lesson pages) get only their words translated.
+function localOutTranslator(tr, onText, count) {
+  let pending = "", outText = "", chain = Promise.resolve(), block = null;
+  const push = (s) => { outText += s; if (onText) onText(outText); };
+  const doLine = async (line) => {
+    const t = line.trim();
+    if (block && block.kind === "code") { block.lines.push(line); if (/^(```|~~~)/.test(t)) { push(block.lines.join("\n") + "\n"); block = null; } return; }
+    if (block && block.kind === "json") {
+      block.lines.push(line);
+      const j = tryJson(block.lines.join("\n"));
+      if (j) { const o = await jsonOut(block.lines.join("\n"), j); if (o !== null) push(o + "\n"); block = null; }
+      else if (block.lines.length > 40) await flushAsText();
+      return;
+    }
+    if (/^(```|~~~)/.test(t)) { block = { kind: "code", lines: [line] }; return; }
+    if ((t.startsWith("{") || /^\[\s*(\{|"|$)/.test(t)) && /\p{L}/u.test(t)) {
+      const j = tryJson(line);
+      if (j) { const o = await jsonOut(line, j); if (o !== null) push(o + "\n"); return; }
+      block = { kind: "json", lines: [line] };
+      return;
+    }
+    push(await localTranslateLine(tr, line) + "\n");
+  };
+  // Something that looked like JSON but wasn't: translate it as normal lines.
+  const flushAsText = async () => { const ls = block.lines; block = null; for (const l of ls) push(await localTranslateLine(tr, l) + "\n"); };
+  const tryJson = (s) => { const c = s.trim().replace(/,\s*$/, ""); try { const v = JSON.parse(c); return v && typeof v === "object" ? { v } : null; } catch (e) { return null; } };
+  // Blank answers ("N/A") are dropped before and after translating, so they never show as "نا".
+  const jsonOut = async (raw, j) => {
+    const comma = /,\s*$/.test(raw.trim()) ? "," : "";
+    const indent = (raw.match(/^\s*/) || [""])[0];
+    let v = localClean(j.v, "");
+    if (v !== null) v = localClean(await localTranslateJson(tr, v, ""), "");
+    if (v === null) { if (count) count.bad++; return null; }
+    if (count && !Array.isArray(v)) count.good++;
+    return indent + JSON.stringify(v) + comma;
+  };
+  return {
+    feed(full, prevLen) {
+      pending += full.slice(prevLen);
+      let i;
+      while ((i = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, i);
+        pending = pending.slice(i + 1);
+        chain = chain.then(() => doLine(line));
+      }
+    },
+    async end() {
+      const rest = pending; pending = "";
+      if (rest) chain = chain.then(() => doLine(rest));
+      await chain;
+      if (block && block.kind === "json") await flushAsText();
+      else if (block) { push(block.lines.join("\n")); block = null; }
+      return outText.replace(/\n$/, "");
+    },
+  };
+}
+
+// The text of a PDF, read with PDF.js on this computer.
+function pdfTextOf(src) {
+  if (!pdfTextCache[src.id]) {
+    pdfTextCache[src.id] = (async () => {
+      const lib = await loadPdfLib();
+      if (!pdfDocs[src.id]) pdfDocs[src.id] = lib.getDocument({ data: base64ToBytes(src.data) }).promise;
+      const doc = await pdfDocs[src.id];
+      let out = "";
+      for (let i = 1; i <= doc.numPages && out.length < 80000; i++) {
+        const tc = await (await doc.getPage(i)).getTextContent();
+        out += `\n[Page ${i}]\n` + tc.items.map(it => (it.str || "") + (it.hasEOL ? "\n" : " ")).join("");
+      }
+      // Some PDFs keep Arabic as special "shape" letters that the translator can't read: turn them back into normal letters.
+      out = out.replace(/[\uFB50-\uFDFF\uFE70-\uFEFF]+/g, m => m.normalize("NFKC"));
+      return { text: out, pages: doc.numPages };
+    })();
+    pdfTextCache[src.id].catch(() => { delete pdfTextCache[src.id]; });
+  }
+  return pdfTextCache[src.id];
+}
+// A scanned PDF has no real text (or only a page number or a stamp), and a broken one gives unreadable signs.
+function pdfTextUsable(text, pages) {
+  const t = text.replace(/\[Page \d+\]/g, "");
+  const letters = (t.match(/\p{L}/gu) || []).length;
+  const bad = (t.match(/[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000E-\u001F]/g) || []).length;
+  return letters > 40 && letters >= 60 * Math.min(pages || 1, 5) && bad < letters * 0.1;
+}
+function canvasBlob(canvas) { return new Promise(r => canvas.toBlob(b => r(b), "image/jpeg", 0.85)); }
+
+// Turns Gemini-style parts into text and pictures the built-in AI can read.
+// Files it can't read (a PDF) become their text; a scanned PDF becomes pictures of its first pages.
+async function localPieces(parts) {
+  const out = [];
+  for (const p of parts || []) {
+    if (typeof p.text === "string") { out.push({ type: "text", value: p.text, src: p.text.startsWith("=== SOURCE") }); continue; }
+    let file = null;
+    if (p.inlineData) file = { mime: p.inlineData.mimeType, data: p.inlineData.data };
+    else if (p.fileData && fileInline[p.fileData.fileUri]) { const s = fileInline[p.fileData.fileUri]; file = { mime: s.mime, data: s.data, id: s.id }; }
+    if (!file) { out.push({ type: "text", value: "(a file that couldn't be read here)", unread: true }); continue; }
+    const known = file.id ? null : sources.find(s => s.data === file.data);
+    const src = { id: file.id || (known && known.id) || ("x" + file.data.length + file.data.slice(-24)), mime: file.mime, data: file.data };
+    if (/^image\//.test(file.mime)) {
+      out.push({ type: "image", value: new Blob([base64ToBytes(file.data)], { type: file.mime }), file: true });
+    } else if (file.mime === "application/pdf") {
+      const { text, pages } = await pdfTextOf(src);
+      if (pdfTextUsable(text, pages)) out.push({ type: "text", value: text.trim() + "\n=== END OF FILE ===", src: true, file: true });
+      else for (let n = 1; n <= Math.min(3, pages); n++) out.push({ type: "image", value: await canvasBlob(await pageCanvas(src, n)), file: true });
+    } else {
+      out.push({ type: "text", value: "(a file that couldn't be read here)", unread: true });
+    }
+  }
+  return out;
+}
+function cutText(s, max) { return s.length <= max ? s : s.slice(0, Math.max(0, max)) + "\n[... the rest didn't fit ...]"; }
+// Gemini's schema (types in capitals) to a normal JSON Schema.
+function toJsonSchema(s) {
+  if (Array.isArray(s)) return s.map(toJsonSchema);
+  if (!s || typeof s !== "object") return s;
+  const out = {};
+  for (const k of Object.keys(s)) out[k] = k === "type" && typeof s[k] === "string" ? s[k].toLowerCase() : toJsonSchema(s[k]);
+  return out;
+}
+
+// Answers with Chrome's built-in AI. Same inputs and output as gemini().
+async function localGemini(contents, generationConfig, sysBase, onText, system) {
+  const lang = localAnswerLang(contents, system);
+  const base = lang.split("-")[0];
+  const native = LOCAL_LANGS.includes(base);
+  const outLang = native ? base : "en";
+  let tin = null, tout = null;
+  if (!native) [tin, tout] = await Promise.all([localTranslator(lang, "en"), localTranslator("en", lang)]);
+  const langRule = !native
+    ? " Always write your whole reply in English."
+    : settings.lang === "Auto" ? " Reply in the same language the student writes in." : ` Always write your whole reply in ${settings.lang}.`;
+  const sys = sysBase + langRule +
+    " Use only what the sources and the student give you. Never write N/A, \"unknown\" or an empty answer: leave out anything you can't answer from them.";
+
+  // Earlier turns of a chat go in as plain text; the last message can have pictures.
+  const turns = contents.slice(0, -1).slice(-6);
+  const lastTurn = contents[contents.length - 1] || { role: "user", parts: [] };
+  const history = [];
+  for (const t of turns) {
+    let text = t.parts.map(p => typeof p.text === "string" ? p.text : "(a picture or file)").join("\n");
+    if (tin && t.role === "user" && /[^\x00-\x7F]/.test(text)) text = await localTranslate(tin, cutText(text, 1500));
+    history.push({ role: t.role === "model" ? "assistant" : "user", content: cutText(text, 1500) });
+  }
+  let pieces = await localPieces(lastTurn.parts);
+  let withImages = pieces.some(x => x.type === "image");
+
+  setStatus("Starting Chrome's built-in AI...");
+  let session;
+  const make = (imgs) => LanguageModel.create(Object.assign(localOpts(outLang, imgs), {
+    initialPrompts: [{ role: "system", content: sys }, ...history],
+    monitor: localDownloadWatcher("Downloading Chrome's AI..."),
+  }));
+  try { session = await make(withImages); }
+  catch (e) {
+    if (!withImages || e.name === "NotAllowedError" || e.name === "QuotaExceededError") throw localErr(e);
+    // This computer can't read pictures with it: go on without them.
+    pieces = pieces.map(x => x.type === "image" ? { type: "text", value: "(a picture the AI can't see here)", unread: true } : x);
+    withImages = false;
+    try { session = await make(false); } catch (e2) { throw localErr(e2); }
+  }
+  // The student's files can't be read here at all (scanned pages and no picture reading): say so instead of guessing.
+  // In the chat it still answers, because the question may not be about the file.
+  if (system !== CHAT_SYSTEM && pieces.some(x => x.file || x.unread) && !pieces.some(x => x.file && (x.src || x.type === "image"))) {
+    try { session.destroy(); } catch (e) {}
+    throw localCantRead();
+  }
+
+  try {
+    const room = (session.contextWindow || session.inputQuota || 6000) - (session.contextUsage || session.inputUsage || 0);
+    const reserve = Math.min(2500, Math.round(room * 0.35)); // the answer needs room too
+    let budget = Math.max(400, room - reserve);
+    // Files are cut to fit; the question itself is kept whole.
+    const fit = async (charsPerToken) => {
+      const fixed = pieces.filter(x => x.type === "text" && !x.src).reduce((n, x) => n + x.value.length, 0);
+      const srcs = pieces.filter(x => x.src);
+      const each = srcs.length ? Math.max(300, Math.floor((budget * charsPerToken - fixed) / srcs.length)) : 0;
+      return pieces.map(x => x.src ? Object.assign({}, x, { value: cutText(x.value, each) }) : x);
+    };
+    let ready = null;
+    for (let tries = 0, cpt = tin ? 3.5 : 3; tries < 4; tries++, cpt *= 0.7) {
+      let list = await fit(cpt);
+      if (tin) {
+        setStatus("Translating for Chrome's AI...");
+        list = await Promise.all(list.map(async x => x.type === "text" && /[^\x00-\x7F]/.test(x.value) ? Object.assign({}, x, { value: await localTranslate(tin, x.value) }) : x));
+      }
+      const msg = [{ role: "user", content: list.map(x => ({ type: x.type, value: x.value })) }];
+      let used = 0;
+      try { used = session.measureContextUsage ? await session.measureContextUsage(msg) : session.measureInputUsage ? await session.measureInputUsage(msg) : 0; } catch (e) { used = 0; }
+      ready = msg;
+      if (!used || used <= budget || !pieces.some(x => x.src)) break;
+    }
+
+    const opts = {};
+    const json = generationConfig && generationConfig.responseMimeType === "application/json";
+    if (json && generationConfig.responseSchema) opts.responseConstraint = toJsonSchema(generationConfig.responseSchema);
+    setStatus("Chrome's built-in AI is writing...");
+    const count = { good: 0, bad: 0 }; // answers kept and answers dropped because they were blank ("N/A")
+    const outTr = tout && !json ? localOutTranslator(tout, onText, count) : null;
+    let full = "";
+    try {
+      const stream = session.promptStreaming(ready, opts);
+      for await (const chunk of stream) {
+        const prev = full.length;
+        full = full && chunk.startsWith(full) && chunk.length > full.length ? chunk : full + chunk; // some Chrome versions send the whole text so far
+        if (outTr) outTr.feed(full, prev); else if (onText && !json) onText(localCleanLines(full));
+      }
+    } catch (e) { throw localErr(e); }
+    if (!full.trim() || localBlank(full)) throw localNoAnswer();
+    if (json) {
+      // Flashcards and other JSON: drop blank items, then translate what's left and check again.
+      let v = null;
+      try { v = parseJson(full); } catch (e) {}
+      if (v !== null) {
+        const before = Array.isArray(v) ? v.length : 1;
+        v = localClean(v, "");
+        if (v !== null && tout) { setStatus("Translating..."); v = localClean(await localTranslateJson(tout, v, ""), ""); }
+        const after = v === null ? 0 : Array.isArray(v) ? v.length : 1;
+        if (!after || after * 2 < before) throw localNoAnswer(); // most answers were blank: it couldn't read the file
+        full = JSON.stringify(v);
+      }
+    } else {
+      if (outTr) { setStatus("Translating..."); full = await outTr.end(); }
+      else full = localCleanLines(full, count);
+      if (!full.trim() || localBlank(full) || (count.bad && count.good < count.bad)) throw localNoAnswer();
+    }
+    if (onText) onText(full);
+    return full;
+  } finally {
+    try { session.destroy(); } catch (e) {}
+  }
+}
+
+// Runs a question on Chrome's built-in AI and shows that it did.
+async function runLocal(contents, generationConfig, sysBase, onText, system, asBackup) {
+  const text = await localGemini(contents, generationConfig, sysBase, onText, system);
+  localAvail = "available";
+  updateStatus(null, true);
+  if (asBackup && !localTold) {
+    localTold = true;
+    toast("<span>Gemini is out of free questions for now, so Chrome's built-in AI answered. It's weaker than Gemini, so check important answers.</span>", "ok");
+  }
+  return text;
+}
+
+// The Chrome's AI part of Settings: only shown in browsers that have it.
+async function renderLocalSettings() {
+  const box = $("local-ai");
+  if (!box) return;
+  box.hidden = false;
+  $("btn-local-link").hidden = true;
+  if (!localAiExists()) { localElsewhere(); return; }
+  const a0 = await localCheck();
+  if (a0 === "unavailable" && localWhere() !== "chrome") { localElsewhere(); return; } // a browser like Brave that has the API but not Google's model
+  $("local-select").value = localAiMode();
+  const a = a0;
+  const note = $("local-note"), btn = $("btn-local-get");
+  const lang = settings.lang !== "Auto" ? (LANG_CODES[settings.lang] || "en") : "";
+  const bridged = lang && !LOCAL_LANGS.includes(lang.split("-")[0]);
+  const lines = [];
+  if (a === "unavailable") lines.push("This computer can't run Chrome's built-in AI. It needs a computer with 22 GB of free space and either 16 GB of memory or a graphics card with more than 4 GB.");
+  else if (a === "available") lines.push("Ready on this computer. It's free, needs no key and works without internet, but it's much weaker than Gemini, especially with long, scanned or Arabic files, so check important answers.");
+  else lines.push("Free and needs no key. Chrome downloads it once (a few GB), then it runs on this computer. It's weaker than Gemini.");
+  if (a !== "unavailable") lines.push("It writes English, Spanish, Japanese, German and French itself. For other languages, like Arabic, the app translates with Chrome's translator, so answers can sound a bit stiff.");
+  note.innerHTML = lines.map(t => `<span>${escapeHtml(t)}</span>`).join(" ");
+  let need = a === "downloadable" || a === "downloading";
+  if (!need && a !== "unavailable" && bridged && typeof self.Translator !== "undefined") {
+    try { need = (await Translator.availability({ sourceLanguage: lang, targetLanguage: "en" })) !== "available"; } catch (e) {}
+  }
+  btn.hidden = !need;
+  $("local-select").hidden = a === "unavailable"; // nothing to choose on a computer that can't run it
+  updateStatus();
+}
+// Browsers without Chrome's AI (Brave, Firefox, Safari, Edge, phones): say where it works, and let the student choose.
+function localWhere() {
+  const ua = navigator.userAgent || "";
+  const uad = navigator.userAgentData;
+  if ((uad && uad.mobile) || /Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return "phone";
+  if (uad && (uad.brands || []).some(b => b.brand === "Google Chrome") && !navigator.brave && !/Edg\/|OPR\//.test(ua)) return "chrome";
+  return "other";
+}
+function localElsewhere() {
+  const where = localWhere() === "chrome" ? "old-chrome" : localWhere();
+  $("local-select").hidden = true;
+  $("btn-local-get").hidden = true;
+  const t = where === "phone"
+    ? "Chrome's free built-in AI only works in Google Chrome on a computer, not on phones or tablets. Here, Study Notebook uses your Gemini key."
+    : where === "old-chrome"
+    ? "This Chrome is too old for its built-in AI. Update Chrome to version 148 or newer to use it for free, with no key."
+    : "Chrome's free built-in AI only works in Google Chrome on a computer. This browser doesn't have it, so here Study Notebook uses your Gemini key. You can also open Study Notebook in Google Chrome to use it for free, with no key.";
+  $("local-note").innerHTML = `<span>${escapeHtml(t)}</span>`;
+  const link = typeof siteLink === "function" && location.protocol.startsWith("http") ? siteLink() : "";
+  $("btn-local-link").hidden = where !== "other" || !link;
+  $("btn-local-link").onclick = () => copyText(link);
+}
+async function localDownload() {
+  const btn = $("btn-local-get"), note = $("local-note");
+  btn.disabled = true;
+  const show = (pct) => { note.innerHTML = `<span>Downloading Chrome's AI...</span> <b data-notr>${pct}%</b>`; };
+  try {
+    // This has to start straight from the button press, so Chrome allows the download.
+    const langs = new Set();
+    const lang = settings.lang !== "Auto" ? (LANG_CODES[settings.lang] || "") : "";
+    if (lang && !LOCAL_LANGS.includes(lang.split("-")[0])) langs.add(lang);
+    if ((navigator.languages || []).some(l => /^ar\b/i.test(l))) langs.add("ar");
+    const jobs = [LanguageModel.create(Object.assign(localOpts("en"), { monitor: localDownloadWatcher("", show) })).then(s => s.destroy())];
+    if (typeof self.Translator !== "undefined") langs.forEach(l => { jobs.push(localTranslator(l, "en")); jobs.push(localTranslator("en", l)); });
+    await Promise.all(jobs);
+    toast("<span>Chrome's built-in AI is ready</span>", "ok");
+  } catch (e) {
+    toast(`<span>${escapeHtml(localErr(e).message)}</span>`, "error");
+  }
+  btn.disabled = false;
+  renderLocalSettings();
+}
+if (localAiExists()) localCheck().then(() => updateStatus());
+
 async function gemini(contents, generationConfig, system, quiet, onText, effort) {
-  if (!settings.key) { openSettings(); throw new Error("Add your Gemini API key in Settings first."); }
+  // local AI: Chrome's built-in AI answers when it's set to always, when there's no key, or (below) when Gemini is out.
+  const sysBase = (system || SYSTEM) + (system === CHAT_SYSTEM ? modeChatRule() : "");
+  const canLocal = !quiet && localAiOn();
+  if (canLocal && (localAiMode() === "always" || !settings.key || !settings.model)) return runLocal(contents, generationConfig, sysBase, onText, system, false);
+  if (!settings.key) {
+    openSettings();
+    // local AI: on a computer without Chrome's AI, say that Chrome is the other free choice
+    if (!localAiOn() && localWhere() === "other") throw new Error("Add your Gemini API key in Settings first, or open Study Notebook in Google Chrome on a computer to use Chrome's free built-in AI.");
+    throw new Error("Add your Gemini API key in Settings first.");
+  }
   if (!settings.model) { openSettings(); throw new Error("Pick an AI model in Settings first."); }
   const langRule = system === CHAT_SYSTEM
     ? (settings.lang === "Auto" ? "" : ` If the student's language is unclear, use ${settings.lang}.`)
     : settings.lang === "Auto"
     ? " Reply in the same language the student writes in (or the language of their sources)."
     : ` Always write your whole reply in ${settings.lang}, even if the sources or question are in another language.`;
-  const body = { systemInstruction: { parts: [{ text: (system || SYSTEM) + (system === CHAT_SYSTEM ? modeChatRule() : "") + langRule }] }, contents };
+  const body = { systemInstruction: { parts: [{ text: sysBase + langRule }] }, contents };
   if (generationConfig) body.generationConfig = generationConfig;
 
   let models = [settings.model];
@@ -2232,8 +2721,12 @@ async function gemini(contents, generationConfig, system, quiet, onText, effort)
     if (i === 0) models = models.concat(await backupModels());
   }
   updateStatus();
-  if (sawQuota) throw new Error(quotaMessage(quotaMsgs));
-  throw new Error("Google's AI is very busy right now. Please try again in a minute. (" + lastMsg + ")");
+  const why = sawQuota ? quotaMessage(quotaMsgs) : "Google's AI is very busy right now. Please try again in a minute. (" + lastMsg + ")";
+  if (canLocal) { // local AI: Gemini is out or busy, so Chrome's built-in AI takes over
+    try { return await runLocal(body.contents, generationConfig, sysBase, onText, system, true); }
+    catch (e) { updateStatus(); toast(`<span>${escapeHtml(e.message)}</span>`, "error"); throw new Error(why); }
+  }
+  throw new Error(why);
 }
 
 function extractText(data) {
@@ -4786,6 +5279,7 @@ function openSettings(section) {
   $("mode-grid").dataset.mode = currentMode();
   renderModeGrid();
   $("speed-select").value = SPEEDS[localStorage.getItem("sn.speed")] ? localStorage.getItem("sn.speed") : "fast";
+  renderLocalSettings(); // local AI
   $("settings-modal").classList.add("show");
 }
 
@@ -4874,6 +5368,7 @@ async function saveSettings() {
   localStorage.setItem("sn.goal", $("goal-select").value || "20");
   localStorage.setItem("sn.mode", $("mode-grid").dataset.mode || currentMode());
   localStorage.setItem("sn.speed", $("speed-select").value || "fast");
+  if (localAiExists()) localStorage.setItem("sn.local", $("local-select").value || "backup"); // local AI
   updateModeBtn();
   if (!chatHistory.length) renderMessages();
   applyAppearance();
@@ -4882,14 +5377,15 @@ async function saveSettings() {
   updateRail();
   const ownKey = $("key-input").value.trim();
   const key = ownKey || FRIEND_KEY;
-  if (!key) { showSection("ai"); showHint("Paste your API key in the box above first.", true); return; }
+  const localOnly = !key && localAiOn(); // local AI: no key is fine when Chrome's built-in AI can answer
+  if (!key && !localOnly) { showSection("ai"); showHint("Paste your API key in the box above first.", true); return; }
   // If the key changed or no model is picked yet, check the key first.
-  if (key !== settings.key || !$("model-select").value) {
+  if (!localOnly && (key !== settings.key || !$("model-select").value)) {
     if (!(await loadModels())) { showSection("ai"); return; }
   }
   if (ownKey) settings.key = ownKey;
   else localStorage.removeItem("sn.key"); // empty box in a shared copy: use the key it came with
-  settings.model = $("model-select").value;
+  if (!localOnly) settings.model = $("model-select").value;
   $("settings-modal").classList.remove("show");
   updateStatus();
   applyUiLang();
@@ -4899,9 +5395,15 @@ async function saveSettings() {
   toast("<span>Settings saved</span>", "ok");
 }
 
-function updateStatus(backup) {
+function updateStatus(backup, local) {
   const st = $("status");
   st.className = "status";
+  // local AI: say when Chrome's built-in AI is the one answering
+  if (local || (localAiOn() && (localAiMode() === "always" || !settings.key || !settings.model))) {
+    if (local && settings.key && localAiMode() !== "always") st.classList.add("warn");
+    st.innerHTML = `<span class="dot"></span><span>Chrome's built-in AI (on this computer)</span>`;
+    return;
+  }
   if (backup) {
     st.classList.add("warn");
     st.innerHTML = `<span class="dot"></span><span>Main model busy, used backup:</span> <span data-notr>${escapeHtml(backup.replace("models/", ""))}</span>`;
@@ -5169,6 +5671,7 @@ $("btn-settings-x").onclick = closeSettings;
 closeOnBackdrop($("settings-modal"), closeSettings);
 $("btn-settings-save").onclick = () => { saveSettings().catch(e => showHint("Something went wrong: " + e.message, true)); };
 $("btn-models").onclick = loadModels;
+$("btn-local-get").onclick = localDownload; // local AI
 $("btn-share").onclick = () => {
   if (!localStorage.getItem("sn.key")) {
     shareHint(FRIEND_KEY ? "<span>This copy came from a friend, so it can't make more copies. Add your own free key in AI and key first.</span>"
@@ -5273,6 +5776,36 @@ window.addEventListener("drop", async e => {
 // ---------- App language (menus and buttons) ----------
 // The app's own text is translated by Gemini the first time a language is picked, then saved on this PC.
 const BUILTIN_UI = { Arabic: {"Use this source": "استخدم هذا المصدر", "Remove": "إزالة", "Ask a question about your sources... (Enter to send, Shift+Enter for a new line)": "اسأل سؤالاً عن مصادرك... (Enter للإرسال، Shift+Enter لسطر جديد)", "Paste your key here": "الصق مفتاحك هنا", "e.g. Biology chapter 3": "مثال: الأحياء الفصل 3", "Paste or type your notes here": "الصق ملاحظاتك أو اكتبها هنا", "📚 Study Notebook": "📚 دفتر المذاكرة", "Using": "النموذج:", "Main model busy, used backup:": "النموذج الأساسي مشغول، تم استخدام البديل:", "⚠️ Add your API key in Settings": "⚠️ أضف مفتاح API في الإعدادات", "⚙️ Settings": "⚙️ الإعدادات", "⚙️": "⚙️", "Your sources": "مصادرك", "📄 Add files": "📄 إضافة ملفات", "✏️ Paste notes": "✏️ لصق ملاحظات", "Notes": "ملاحظات", "No sources yet. Add files (PDF, text, images) or paste your notes. You can also drag files onto this window.": "لا توجد مصادر بعد. أضف ملفات (PDF أو نصوص أو صور) أو الصق ملاحظاتك. يمكنك أيضاً سحب الملفات إلى هذه النافذة.", "💬 Ask": "💬 اسأل", "📝 Summary": "📝 ملخص", "🃏 Flashcards": "🃏 بطاقات", "✅ Quiz": "✅ اختبار", "🎯 Practice": "🎯 تدريب", "Welcome! 👋": "أهلاً بك! 👋", "1. Add your notes or files on the left.": "1. أضف ملاحظاتك أو ملفاتك من القائمة الجانبية.", "2. Ask questions here, or use the tabs above to make a summary, flashcards, or a quiz.": "2. اسأل هنا، أو استخدم التبويبات في الأعلى لعمل ملخص أو بطاقات أو اختبار.", "Answers come from your sources and say which source they used.": "الإجابات تأتي من مصادرك وتذكر المصدر الذي استُخدم.", "Ask": "اسأل", "Thinking...": "جارٍ التفكير...", "Writing...": "جارٍ الكتابة...", "Short summary": "ملخص قصير", "Study guide": "دليل مذاكرة", "Key terms and definitions": "المصطلحات المهمة وتعريفاتها", "Explain it simply": "اشرحه ببساطة", "Make it": "أنشئ", "Tick the sources you want on the left, then press \"Make it\".": "حدّد المصادر التي تريدها في القائمة الجانبية، ثم اضغط \"أنشئ\".", "How many?": "كم عددها؟", "Make flashcards": "أنشئ البطاقات", "Make flashcards from your ticked sources. Click a card to flip it.": "أنشئ بطاقات من المصادر المحددة. اضغط على البطاقة لقلبها.", "Questions:": "الأسئلة:", "Easy": "سهل", "Medium": "متوسط", "Hard": "صعب", "Make quiz": "أنشئ الاختبار", "Make a multiple-choice quiz from your ticked sources.": "أنشئ اختبار اختيار من متعدد من المصادر المحددة.", "← Back": "→ رجوع", "Next →": "التالي ←", "🔀 Shuffle": "🔀 خلط", "click the card to flip": "اضغط على البطاقة لقلبها", "Score:": "النتيجة:", "Done!": "انتهيت!", "✅ Correct.": "✅ صحيح.", "❌ Not quite.": "❌ ليس تماماً.", "Pick a subject to practise": "اختر مادة للتدرّب عليها", "Math": "الرياضيات", "Physics": "الفيزياء", "Chemistry": "الكيمياء", "Biology": "الأحياء", "Science": "العلوم", "English": "اللغة الإنجليزية", "Arabic": "اللغة العربية", "History": "التاريخ", "Geography": "الجغرافيا", "Computer Science": "علوم الحاسب", "Other": "أخرى", "← Subjects": "→ المواد", "Grade": "الصف", "Difficulty": "الصعوبة", "What to ask about": "عن ماذا تريد الأسئلة", "Type a topic, or leave empty for a mix": "اكتب موضوعاً، أو اتركه فارغاً لأسئلة متنوعة", "Type a subject and topic, e.g. Economics: supply and demand": "اكتب المادة والموضوع، مثال: الاقتصاد: العرض والطلب", "Number of questions": "عدد الأسئلة", "Language": "اللغة", "English (automatic)": "الإنجليزية (تلقائي)", "change in Settings": "غيّرها من الإعدادات", "Start practice": "ابدأ التدريب", "← Change settings": "→ تغيير الخيارات", "🔁 New questions": "🔁 أسئلة جديدة", "😊 Easy": "😊 سهل", "🙂 Medium": "🙂 متوسط", "😤 Hard": "😤 صعب", "Addition and subtraction": "الجمع والطرح", "Multiplication": "الضرب", "Fractions": "الكسور", "Percentages": "النسب المئوية", "Algebra": "الجبر", "Equations": "المعادلات", "Geometry": "الهندسة", "Trigonometry": "حساب المثلثات", "Calculus": "التفاضل والتكامل", "Motion and speed": "الحركة والسرعة", "Forces": "القوى", "Energy": "الطاقة", "Electricity": "الكهرباء", "Magnetism": "المغناطيسية", "Waves and sound": "الموجات والصوت", "Light": "الضوء", "Atoms": "الذرات", "Periodic table": "الجدول الدوري", "Chemical symbols and formulas": "الرموز والصيغ الكيميائية", "Chemical reactions": "التفاعلات الكيميائية", "Acids and bases": "الأحماض والقواعد", "States of matter": "حالات المادة", "Cells": "الخلايا", "Human body": "جسم الإنسان", "Plants": "النباتات", "Animals": "الحيوانات", "Genetics": "الوراثة", "Ecosystems": "الأنظمة البيئية", "Living things": "الكائنات الحية", "Weather": "الطقس", "Materials": "المواد", "Earth and space": "الأرض والفضاء", "Simple machines": "الآلات البسيطة", "Grammar": "القواعد", "Vocabulary": "المفردات", "Tenses": "الأزمنة", "Spelling": "الإملاء", "Reading comprehension": "فهم المقروء", "Ancient civilizations": "الحضارات القديمة", "Islamic history": "التاريخ الإسلامي", "World War I": "الحرب العالمية الأولى", "World War II": "الحرب العالمية الثانية", "Famous inventions": "اختراعات مشهورة", "Continents and oceans": "القارات والمحيطات", "Countries and capitals": "الدول والعواصم", "Maps": "الخرائط", "Climate": "المناخ", "Natural resources": "الموارد الطبيعية", "Computer parts": "أجزاء الحاسب", "Internet safety": "الأمان على الإنترنت", "Programming basics": "أساسيات البرمجة", "Algorithms": "الخوارزميات", "Binary numbers": "الأعداد الثنائية", "Drop files to add them": "أفلت الملفات لإضافتها", "🌐 Language": "🌐 اللغة", "🔑 AI and key": "🔑 الذكاء الاصطناعي والمفتاح", "🎨 Appearance": "🎨 المظهر", "🗂️ My data": "🗂️ بياناتي", "App language": "لغة التطبيق", "Menus, buttons, AI answers, summaries, flashcards, quizzes and practice questions all switch to this language. The first time you pick a language, it takes a few seconds to translate the app.": "القوائم والأزرار وإجابات الذكاء الاصطناعي والملخصات والبطاقات والاختبارات وأسئلة التدريب كلها تتحول إلى هذه اللغة. عند اختيار لغة لأول مرة قد تستغرق الترجمة بضع ثوانٍ.", "Your key is saved only in this browser on this device. It is sent only to Google, when you ask something.": "مفتاحك محفوظ فقط في هذا المتصفح على هذا الجهاز، ويُرسل إلى Google فقط عندما تسأل.", "Gemini API key": "مفتاح Gemini API", "AI model": "نموذج الذكاء الاصطناعي", "Load models": "تحميل النماذج", "Paste your key and press Save. The app checks it and picks a model for you.": "الصق مفتاحك واضغط حفظ. سيتحقق التطبيق منه ويختار نموذجاً لك.", "Checking your key with Google...": "جارٍ التحقق من مفتاحك مع Google...", "Your key works! The best model is picked for you.": "مفتاحك يعمل! تم اختيار أفضل نموذج لك.", "Theme": "السمة", "☀️ Light": "☀️ فاتح", "🌙 Dark": "🌙 داكن", "Main colour": "اللون الرئيسي", "🔵 Blue": "🔵 أزرق", "🟢 Green": "🟢 أخضر", "🟣 Purple": "🟣 بنفسجي", "🟠 Orange": "🟠 برتقالي", "🩷 Pink": "🩷 وردي", "🔴 Red": "🔴 أحمر", "Text size": "حجم الخط", "Small": "صغير", "Normal": "عادي", "Large": "كبير", "Extra large": "كبير جداً", "Starting choices for the Practice tab. You can still change them there.": "الخيارات الافتراضية لتبويب التدريب. يمكنك تغييرها هناك أيضاً.", "Grade 1": "الصف 1", "Grade 2": "الصف 2", "Grade 3": "الصف 3", "Grade 4": "الصف 4", "Grade 5": "الصف 5", "Grade 6": "الصف 6", "Grade 7": "الصف 7", "Grade 8": "الصف 8", "Grade 9": "الصف 9", "Grade 10": "الصف 10", "Grade 11": "الصف 11", "Grade 12": "الصف 12", "Everything is stored only in this browser. These buttons work straight away.": "كل شيء محفوظ في هذا المتصفح فقط. هذه الأزرار تعمل فوراً.", "💬 Clear chat": "💬 مسح المحادثة", "📄 Remove all sources": "📄 إزالة كل المصادر", "🔑 Forget my API key": "🔑 حذف مفتاح API", "⚠️ Reset everything": "⚠️ إعادة ضبط كل شيء", "Cancel": "إلغاء", "Save": "حفظ", "Paste your notes": "الصق ملاحظاتك", "Title": "العنوان", "Add source": "إضافة المصدر", "Final exam": "الاختبار النهائي", "Everything you studied, in one big exam": "كل ما درسته في اختبار واحد كبير", "Your final exam": "اختبارك النهائي", "One big timed exam that mixes everything you studied. It focuses on your weak spots and past mistakes, then gives you a report card for each subject.": "اختبار كبير بوقت محدد يجمع كل ما درسته. يركّز على نقاط ضعفك وأخطائك السابقة، ثم يعطيك كشف درجات لكل مادة.", "Pick your subjects": "اختر موادك", "Subjects you've studied are picked for you. Tap to add or remove.": "المواد التي درستها محددة لك. اضغط على أي مادة لإضافتها أو إزالتها.", "New": "جديدة", "files ticked": "ملفات محددة", "questions": "سؤالاً", "minutes": "دقيقة", "saved mistakes will come back as new questions": "من أخطائك المحفوظة ستعود كأسئلة جديدة", "Start the final exam": "ابدأ الاختبار النهائي", "Pick at least one subject.": "اختر مادة واحدة على الأقل.", "Your past final exams": "اختباراتك النهائية السابقة", "Best score:": "أفضل نتيجة:", "New final exam": "اختبار نهائي جديد", "Report card": "كشف الدرجات", "Excellent": "ممتاز", "Very good": "جيد جداً", "Good": "جيد", "Pass": "مقبول", "Needs work": "يحتاج تحسين", "Topics to review:": "مواضيع تحتاج مراجعة:", "Send your friends the link to this website. Each person adds their own free key, so nobody uses up your daily questions.": "أرسل لأصدقائك رابط هذا الموقع. كل شخص يضيف مفتاحه المجاني، فلا أحد يستهلك أسئلتك اليومية.", "Copy link": "نسخ الرابط", "Share the link": "مشاركة الرابط", "Link copied": "تم نسخ الرابط", "Install the app": "تثبيت التطبيق", "Put Study Notebook on your home screen or desktop. It opens in its own window, like a normal app.": "ضع دفتر المذاكرة على الشاشة الرئيسية أو سطح المكتب. يفتح في نافذته الخاصة مثل أي تطبيق عادي.", "Install Study Notebook": "تثبيت دفتر المذاكرة", "Tap the Share button (the square with an arrow).": "اضغط زر المشاركة (المربع الذي فيه سهم).", "Tap \"Add to Home Screen\".": "اضغط \"إضافة إلى الشاشة الرئيسية\".", "Tap Add.": "اضغط \"إضافة\".", "You're using the installed app. 🎉": "أنت تستخدم التطبيق المثبّت. 🎉", "To install it, open your browser's menu and look for \"Install\" or \"Add to Home screen\". Chrome, Edge and Brave work best.": "لتثبيته، افتح قائمة المتصفح وابحث عن \"تثبيت\" أو \"إضافة إلى الشاشة الرئيسية\". يعمل بشكل أفضل في Chrome وEdge وBrave.", "Study Notebook is installed": "تم تثبيت دفتر المذاكرة", "Get the app": "احصل على التطبيق", "Install Study Notebook on this device. It opens like a normal app.": "ثبّت دفتر المذاكرة على هذا الجهاز. يفتح مثل أي تطبيق عادي.", "Install": "تثبيت", "Hide": "إخفاء", "How Study Notebook handles your data (privacy)": "كيف يتعامل دفتر المذاكرة مع بياناتك (الخصوصية)", "Your friends can get a free key at": "يمكن لأصدقائك الحصول على مفتاح مجاني من", "Learn": "تعلّم", "Learn step by step": "تعلّم خطوة بخطوة", "Your file, explained one page at a time": "ملفك مشروحاً صفحة بصفحة", "Understand your file, step by step": "افهم ملفك خطوة بخطوة", "Tick the file you don't understand in My files. I'll teach it to you one page at a time, with pictures, and check that you get each step.": "حدّد في ملفاتي الملف الذي لا تفهمه، وسأشرحه لك صفحة بصفحة مع الصور، وأتأكد أنك فهمت كل خطوة.", "What don't you understand?": "ما الذي لا تفهمه؟", "(optional)": "(اختياري)", "For example: how plants make sugar, or question 3 on page 2": "مثال: كيف تصنع النباتات السكر، أو السؤال 3 في الصفحة 2", "Pages": "الصفحات", "Start the lesson": "ابدأ الدرس", "Writing your lesson...": "جارٍ كتابة درسك...", "Continue your lesson": "أكمل درسك", "Page": "صفحة", "page": "صفحة", "New lesson": "درس جديد", "Writing the first page...": "جارٍ كتابة الصفحة الأولى...", "Writing the next page...": "جارٍ كتابة الصفحة التالية...", "Finish": "إنهاء", "Example": "مثال", "Key idea": "الفكرة الأساسية", "I still don't get it": "ما زلت لا أفهم", "Ask a question about this page": "اسأل سؤالاً عن هذه الصفحة", "Drawn for you by your study buddy": "رسمها لك رفيق المذاكرة", "Drawing a picture...": "جارٍ رسم صورة...", "From your file:": "من ملفك:", "Another picture": "صورة أخرى", "Quick check": "سؤال للتأكد", "Quick checks": "أسئلة التأكد", "Another way to see it": "طريقة أخرى لفهمها", "You finished the lesson!": "أنهيت الدرس!", "What you learned": "ما تعلّمته", "Quiz me on this": "اختبرني في هذا", "Go through it again": "راجعه من البداية", "The lesson stopped early:": "توقف الدرس قبل أن يكتمل:", "The lesson didn't come back. Please try again.": "لم يصل الدرس. حاول مرة أخرى.", "Pick a subject, then a lesson. Every answer comes with an explanation.": "اختر مادة ثم درساً. كل إجابة يأتي معها شرح.", "Pick a lesson to practise. Lessons you've tried show your score.": "اختر درساً لتتدرّب عليه. الدروس التي جرّبتها تظهر عليها نتيجتك.", "Mix of all lessons": "خليط من كل الدروس", "Questions from every lesson": "أسئلة من جميع الدروس", "Something else?": "شيء آخر؟", "Type any lesson you want": "اكتب أي درس تريده", "Practise this": "تدرّب عليه", "Choose your level and how many questions, then start.": "اختر المستوى وعدد الأسئلة، ثم ابدأ.", "Lesson": "الدرس", "Lessons": "الدروس", "Change lesson": "غيّر الدرس", "All lessons": "كل الدروس", "Every subject, lesson by lesson": "كل المواد، درساً درساً", "Pick a subject, a lesson and a level": "اختر مادة ودرساً ومستوى", "Too many questions in a short time. Wait a minute, then try again.": "أسئلة كثيرة في وقت قصير. انتظر دقيقة ثم حاول مرة أخرى.", "You've hit the free limit for now. Wait a minute and try again.": "وصلت إلى الحد المجاني حالياً. انتظر دقيقة وحاول مرة أخرى.", "You've used all of today's free questions for this key. They come back at": "استخدمت كل الأسئلة المجانية لهذا اليوم على هذا المفتاح. ستعود الساعة", "You've used all of today's free questions on the key that came with this copy. They come back at": "انتهت الأسئلة المجانية لهذا اليوم على المفتاح الذي جاء مع هذه النسخة. ستعود الساعة", "Numbers": "الأعداد", "Fractions, decimals and percentages": "الكسور والأعداد العشرية والنسب المئوية", "Geometry and measurement": "الهندسة والقياس", "Data and probability": "البيانات والاحتمالات", "Forces and motion": "القوى والحركة", "Energy and electricity": "الطاقة والكهرباء", "Waves, light and sound": "الموجات والضوء والصوت", "Matter and space": "المادة والفضاء", "Matter and materials": "المادة والمواد", "Atoms and the periodic table": "الذرات والجدول الدوري", "Cells and genes": "الخلايا والجينات", "The human body": "جسم الإنسان", "Life and the environment": "الحياة والبيئة", "Materials and energy": "المواد والطاقة", "Words and spelling": "الكلمات والإملاء", "Reading and writing": "القراءة والكتابة", "People and the past": "الناس والماضي", "The ancient world": "العالم القديم", "The modern world": "العالم الحديث", "Maps and places": "الخرائط والأماكن", "Physical geography": "الجغرافيا الطبيعية", "Human geography": "الجغرافيا البشرية", "Using computers": "مهارات الحاسب", "Coding": "البرمجة", "Data and networks": "البيانات والشبكات", "Place value": "القيمة المكانية", "Times tables": "جدول الضرب", "Order of operations": "ترتيب العمليات", "Factors and multiples": "العوامل والمضاعفات", "Prime numbers": "الأعداد الأولية", "Powers and roots": "القوى والجذور", "Rounding and estimating": "التقريب والتقدير", "Measurement and units": "القياس والوحدات", "Volume and surface area": "الحجم والمساحة السطحية", "Angles": "الزوايا", "Triangles": "المثلثات", "Pythagoras' theorem": "نظرية فيثاغورس", "Circles": "الدائرة", "Coordinates": "الإحداثيات", "Transformations": "التحويلات الهندسية", "Algebra basics": "أساسيات الجبر", "Inequalities": "المتباينات", "Simultaneous equations": "المعادلات الآنية", "Quadratic equations": "المعادلات التربيعية", "Charts and graphs": "الجداول والرسوم البيانية", "Mean, median and mode": "المتوسط والوسيط والمنوال", "Gravity": "الجاذبية", "Friction": "الاحتكاك", "Work and power": "الشغل والقدرة", "Turning forces": "عزم القوة", "Electric circuits": "الدوائر الكهربائية", "Reflection and refraction": "الانعكاس والانكسار", "Waves": "الموجات", "Electromagnetic spectrum": "الطيف الكهرومغناطيسي", "Density": "الكثافة", "Space and the universe": "الفضاء والكون", "Separating mixtures": "فصل المخاليط", "Elements and compounds": "العناصر والمركبات", "Metals and non-metals": "الفلزات واللافلزات", "Air and water": "الهواء والماء", "Rates of reaction": "سرعة التفاعل", "Energy in reactions": "الطاقة في التفاعلات", "Electrolysis": "التحليل الكهربائي", "Classification of living things": "تصنيف الكائنات الحية", "Microorganisms": "الكائنات الدقيقة", "Adaptation": "التكيّف", "Respiration": "التنفس الخلوي", "Enzymes": "الإنزيمات", "Reproduction": "التكاثر", "Digestive system": "الجهاز الهضمي", "Heart and blood": "القلب والدم", "Breathing system": "الجهاز التنفسي", "Nervous system": "الجهاز العصبي", "Skeleton and muscles": "الهيكل العظمي والعضلات", "Nutrition and health": "التغذية والصحة", "Diseases and immunity": "الأمراض والمناعة", "Seasons": "الفصول الأربعة", "Rocks and soil": "الصخور والتربة", "Habitats": "الموائل الطبيعية", "Environment and pollution": "البيئة والتلوث", "Energy sources": "مصادر الطاقة", "Light and sound": "الضوء والصوت", "Plurals": "الجمع", "Synonyms and antonyms": "المترادفات والأضداد", "Idioms and phrasal verbs": "التعابير الاصطلاحية والأفعال المركبة", "Parts of speech": "أقسام الكلام", "Nouns and pronouns": "الأسماء والضمائر", "Verbs": "الأفعال", "Adjectives and adverbs": "الصفات والظروف", "Prepositions": "حروف الجر", "Articles (a, an, the)": "أدوات التعريف والتنكير (a, an, the)", "Questions and negatives": "الأسئلة والنفي", "Conditionals": "الجمل الشرطية", "Passive voice": "المبني للمجهول", "Reported speech": "الكلام المنقول", "Sentence structure": "بناء الجملة", "Writing letters and emails": "كتابة الرسائل والبريد الإلكتروني", "Ancient Egypt": "مصر القديمة", "Mesopotamia": "بلاد الرافدين", "Ancient Greece and Rome": "الإغريق والرومان", "Life of Prophet Muhammad": "السيرة النبوية", "The Rightly Guided Caliphs": "الخلفاء الراشدون", "The Umayyads and Abbasids": "الدولتان الأموية والعباسية", "The Islamic Golden Age": "العصر الذهبي الإسلامي", "The Ottoman Empire": "الدولة العثمانية", "The Middle Ages": "العصور الوسطى", "Age of exploration": "عصر الاستكشافات", "Industrial Revolution": "الثورة الصناعية", "The Cold War": "الحرب الباردة", "History of Saudi Arabia": "تاريخ المملكة العربية السعودية", "Latitude and longitude": "خطوط الطول ودوائر العرض", "The Arab world": "الوطن العربي", "Geography of Saudi Arabia": "جغرافيا المملكة العربية السعودية", "Rivers and seas": "الأنهار والبحار", "Deserts": "الصحاري", "Volcanoes and earthquakes": "البراكين والزلازل", "Cities": "المدن", "Economy and trade": "الاقتصاد والتجارة", "Environment": "البيئة", "Files and folders": "الملفات والمجلدات", "Cybersecurity": "الأمن السيبراني", "Scratch": "سكراتش", "Web pages (HTML)": "صفحات الويب (HTML)", "Debugging": "اكتشاف الأخطاء وإصلاحها", "Logic gates": "البوابات المنطقية", "The internet": "الإنترنت", "Spreadsheets": "جداول البيانات", "Artificial intelligence": "الذكاء الاصطناعي", "Share with a friend": "شاركه مع صديق", "Share the app": "شارك التطبيق", "Make a copy of this app for a friend. Your key goes inside it, so they can start chatting straight away without adding a key.": "اصنع نسخة من هذا التطبيق لصديقك. يكون مفتاحك بداخلها، فيستطيع أن يبدأ المحادثة فوراً دون أن يضيف مفتاحاً.", "Press the button below.": "اضغط الزر في الأسفل.", "Pick your Study Notebook folder, the one this app is in. If the browser asks to upload the files, press Upload. Nothing leaves your PC.": "اختر مجلد Study Notebook، وهو المجلد الذي فيه هذا التطبيق. إذا سألك المتصفح عن رفع الملفات فاضغط Upload (رفع). لا شيء يخرج من جهازك.", "Send your friend the zip file that appears in your Downloads.": "أرسل لصديقك الملف المضغوط الذي يظهر في التنزيلات.", "Make the copy for my friend": "اصنع النسخة لصديقي", "Your friend uses your free daily limit too. To stop their copy working, delete this key in AI Studio and paste a new one in AI and key. Keep billing turned off for this key, so it never costs money.": "صديقك يستخدم حدّك اليومي المجاني أيضاً. لإيقاف نسخته، احذف هذا المفتاح من AI Studio والصق مفتاحاً جديداً في قسم الذكاء الاصطناعي والمفتاح. أبقِ الفوترة مطفأة لهذا المفتاح حتى لا يكلّفك مالاً أبداً.", "This copy came with a key from the friend who shared it, so you don't need your own. Leave this box empty.": "هذه النسخة فيها مفتاح من الصديق الذي شاركها معك، فلا تحتاج إلى مفتاح خاص بك. اترك هذا المربع فارغاً.", "The key that came with this copy stopped working. Ask the friend who shared it for a new copy, or add your own free key in Settings.": "المفتاح الذي جاء مع هذه النسخة توقف عن العمل. اطلب من الصديق الذي شاركها نسخة جديدة، أو أضف مفتاحك المجاني في الإعدادات.", "This copy came from a friend, so it can't make more copies. Add your own free key in AI and key first.": "هذه النسخة وصلتك من صديق، لذلك لا يمكنها صنع نسخ أخرى. أضف مفتاحك المجاني في قسم الذكاء الاصطناعي والمفتاح أولاً.", "Add your API key in AI and key first.": "أضف مفتاح API في قسم الذكاء الاصطناعي والمفتاح أولاً.", "Pick your Study Notebook folder.": "اختر مجلد Study Notebook.", "Making the copy...": "جارٍ صنع النسخة...", "Done! Send your friend this file from your Downloads:": "تم! أرسل لصديقك هذا الملف من التنزيلات:", "Copy for your friend saved to Downloads": "تم حفظ نسخة صديقك في التنزيلات", "I couldn't find Study Notebook.html in that folder. Pick the folder that has the app in it.": "لم أجد Study Notebook.html في هذا المجلد. اختر المجلد الذي فيه التطبيق.", "That Study Notebook.html is an older version. Pick the folder with the newest one.": "ملف Study Notebook.html هذا نسخة قديمة. اختر المجلد الذي فيه أحدث نسخة.", "Couldn't make the copy:": "تعذّر صنع النسخة:", "Answer speed": "سرعة الإجابة", "⚡ Fastest": "⚡ الأسرع", "⚖️ Balanced": "⚖️ متوازن", "🧠 Smartest (slower)": "🧠 الأذكى (أبطأ)", "Fastest is best for everyday studying. Pick Smartest for hard maths or long homework.": "الأسرع هو الأفضل للمذاكرة اليومية. اختر الأذكى للرياضيات الصعبة أو الواجبات الطويلة.", "AI personality": "شخصية المساعد", "Pick how your study buddy talks to you. You can also switch it in Ask.": "اختر الطريقة التي يتحدث بها معك رفيقك في المذاكرة. يمكنك أيضاً تغييرها من صفحة اسأل.", "Match my vibe": "على حسب أسلوبي", "Talks the way you talk.": "يتكلم بنفس أسلوبك.", "Hey! What are we studying today?": "أهلاً! ماذا سنذاكر اليوم؟", "Supportive": "داعم", "Kind, patient and encouraging.": "لطيف وصبور ومشجّع.", "You're doing great. Let's take it one step at a time.": "أنت تبلي بلاءً حسناً. لنأخذها خطوة بخطوة.", "Motivation": "تحفيز", "High energy, no excuses. Pushes you to keep going.": "طاقة عالية وبلا أعذار. يدفعك لتستمر.", "Up! One more question. Champions don't stop now.": "قم! سؤال واحد بعد. الأبطال لا يتوقفون الآن.", "Ego": "إيجو", "Challenges your pride so you prove it wrong.": "يتحدّى كبرياءك لتثبت له أنه مخطئ.", "That's it? I thought you were better than this. Prove me wrong.": "هذا كل شيء؟ ظننتك أفضل من هذا. أثبت أنني مخطئ.", "Funny": "مضحك", "Jokes and silly examples, but the facts stay right.": "نكت وأمثلة طريفة، لكن المعلومات تبقى صحيحة.", "Mitochondria: the powerhouse of the cell, and the only one at this party with any energy.": "الميتوكوندريا: مصنع الطاقة في الخلية، والوحيدة في هذه الحفلة التي لديها طاقة.", "Make me think": "اجعلني أفكّر", "No straight answers. Hints until you get it.": "لا إجابات جاهزة. تلميحات حتى تصل إليها بنفسك.", "Good question. What do you think happens first?": "سؤال جيد. برأيك، ماذا يحدث أولاً؟", "Mode:": "الوضع:", "🏆 Amazing work! You should be proud.": "🏆 عمل مذهل! يحق لك أن تفخر بنفسك.", "🌟 Great job, you're getting there!": "🌟 أحسنت، أنت تقترب!", "👍 Good effort! Every try makes you better.": "👍 مجهود جيد! كل محاولة تجعلك أفضل.", "💙 It's okay. Mistakes help you learn, and they're saved for review.": "💙 لا بأس. الأخطاء تساعدك على التعلّم، وهي محفوظة للمراجعة.", "🏆 Champion score! Now keep that standard.": "🏆 نتيجة أبطال! حافظ على هذا المستوى.", "🔥 Strong! Now go for 100% next round.": "🔥 قوي! الآن اسعَ إلى 100% في الجولة القادمة.", "⚡ Not bad. Not enough. Go again!": "⚡ ليس سيئاً، لكنه لا يكفي. أعدها!", "💪 No excuses. Review your mistakes and go again, right now.": "💪 بلا أعذار. راجع أخطاءك وأعد المحاولة، الآن.", "😏 Okay, not bad. Lucky, maybe?": "😏 حسناً، ليس سيئاً. ربما حظ؟", "😤 Close, but close isn't winning.": "😤 قريب، لكن القريب ليس فوزاً.", "🙄 That's it? I expected more from you.": "🙄 هذا كل شيء؟ توقعت منك أكثر.", "😬 Ouch. Are you going to let a quiz beat you? Prove me wrong.": "😬 أوه. هل ستترك اختباراً يهزمك؟ أثبت أنني مخطئ.", "🏆 Genius alert! Somebody call NASA.": "🏆 تنبيه: عبقري! فليتصل أحدكم بناسا.", "🌟 Very good! Your brain did push-ups today.": "🌟 جيد جداً! عقلك تمرّن جيداً اليوم.", "👍 Not bad! Your brain is warming up.": "👍 ليس سيئاً! عقلك بدأ يسخّن.", "🤪 Your brain took a nap. Wake it up and try again!": "🤪 عقلك أخذ قيلولة. أيقظه وحاول مرة أخرى!", "🏆 Excellent! Can you explain why each answer is right?": "🏆 ممتاز! هل تستطيع أن تشرح لماذا كل إجابة صحيحة؟", "🌟 Very good. Look at the ones you missed: why were they wrong?": "🌟 جيد جداً. انظر إلى ما أخطأت فيه: لماذا كانت إجابتك خاطئة؟", "👍 Good. Look for a pattern in your mistakes.": "👍 جيد. ابحث عن نمط يتكرر في أخطائك.", "🤔 Let's think it through. Review each mistake and work out why.": "🤔 لنفكّر فيها معاً. راجع كل خطأ واكتشف سببه.", "✅ Well done!": "✅ أحسنت!", "💙 Nice try. Here's why:": "💙 محاولة جيدة. إليك السبب:", "🔥 Yes! Next one.": "🔥 نعم! التالي.", "❌ Wrong. Learn it and go again:": "❌ خطأ. تعلّمها وانطلق من جديد:", "😏 Fine, you got that one.": "😏 حسناً، هذه أصبتها.", "❌ Wrong. Seriously?": "❌ خطأ. حقاً؟", "✅ Nailed it!": "✅ أصبت تماماً!", "❌ Oops! Plot twist:": "❌ أوبس! مفاجأة:", "✅ Correct. Do you know why?": "✅ صحيح. هل تعرف لماذا؟", "❌ Not quite. Think about this:": "❌ ليس تماماً. فكّر في هذا:", "Daily goal reached! I'm so proud of you.": "وصلت إلى هدفك اليومي! أنا فخور بك جداً.", "Goal smashed! Now let's see if you can go further.": "حطّمت الهدف! لنرَ إن كنت تستطيع الذهاب أبعد.", "Goal done. Fine, I admit it, that was impressive.": "أنجزت الهدف. حسناً، أعترف، كان ذلك مبهراً.", "Goal reached! Your brain deserves a snack.": "وصلت إلى الهدف! عقلك يستحق وجبة خفيفة.", "Daily goal reached! What was the hardest question today, and why?": "وصلت إلى هدفك اليومي! ما أصعب سؤال اليوم، ولماذا؟", "You've got this.": "أنت قادر على ذلك.", "No excuses. Start now!": "بلا أعذار. ابدأ الآن!", "Unless that's too hard for you.": "إلا إذا كان ذلك صعباً عليك.", "Your brain is begging for exercise.": "عقلك يتوسّل إليك أن يتمرّن.", "Which question will make you think hardest today?": "أي سؤال سيجعلك تفكّر أكثر اليوم؟", "Home": "الرئيسية", "Practice": "التدريب", "Homework & exams": "الواجبات والاختبارات", "Summary": "الملخص", "Flashcards": "البطاقات", "Quiz": "اختبار", "Progress": "تقدّمي", "Settings": "الإعدادات", "My files": "ملفاتي", "Practise": "تدرّب", "Message your study buddy...": "اكتب رسالة لرفيق المذاكرة...", "Send": "إرسال", "Close": "إغلاق", "Show or hide the key": "إظهار المفتاح أو إخفاؤه", "What should I call you?": "بماذا أناديك؟", "Study Notebook": "دفتر المذاكرة", "Your AI study buddy": "رفيقك الذكي في المذاكرة", "Study": "المذاكرة", "From my files": "من ملفاتي", "Me": "أنا", "Today": "اليوم", "Your study space": "مساحتك للمذاكرة", "Good morning": "صباح الخير", "Good afternoon": "مساء الخير", "Good evening": "مساء الخير", "more questions to reach today's goal.": "من الأسئلة تفصلك عن هدف اليوم.", "Start practising": "ابدأ التدريب", "Ask anything": "اسأل عن أي شيء", "Today's goal": "هدف اليوم", "Quick start": "ابدأ بسرعة", "Chat, send pictures and get help": "تحدّث، أرسل صوراً، واحصل على المساعدة", "Practice a subject": "تدرّب على مادة", "Any subject, grade 1 to 12": "أي مادة، من الصف 1 إلى 12", "Made for your level": "مصمّمة لمستواك", "Review mistakes": "راجع أخطاءك", "saved to fix": "محفوظة لتصحيحها", "No mistakes saved yet": "لا توجد أخطاء محفوظة بعد", "Add a file": "أضف ملفاً", "PDF, notes or pictures": "PDF أو ملاحظات أو صور", "Learn the key facts from your files": "تعلّم أهم المعلومات من ملفاتك", "Your subjects": "موادك", "My sources": "مصادري", "Tip of the day": "نصيحة اليوم", "Press Ctrl+V in Ask to paste a screenshot of your homework.": "اضغط Ctrl+V في صفحة اسأل للصق صورة شاشة لواجبك.", "Ask the chat to show you a picture of anything, like a volcano or a plant cell.": "اطلب من المحادثة أن تريك صورة لأي شيء، مثل بركان أو خلية نباتية.", "Every wrong answer is saved. Practise them in Progress until they're gone.": "كل إجابة خاطئة تُحفظ. تدرّب عليها في صفحة تقدّمي حتى تختفي.", "Go through your flashcards before bed. Sleep helps you remember.": "راجع بطاقاتك قبل النوم، فالنوم يساعدك على التذكّر.", "Homework and exams get harder as you get better.": "تصبح الواجبات والاختبارات أصعب كلما تحسّن مستواك.", "Tick only the files you need. Answers get faster and more focused.": "حدّد الملفات التي تحتاجها فقط، فتصبح الإجابات أسرع وأدق.", "Press the speaker button to hear any answer read aloud.": "اضغط زر السماعة لتسمع أي إجابة بصوت عالٍ.", "Stuck on a question? Ask the chat to explain it step by step.": "عالق في سؤال؟ اطلب من المحادثة أن تشرحه لك خطوة بخطوة.", "Small steps every day add up to big results.": "الخطوات الصغيرة كل يوم تصنع نتائج كبيرة.", "Mistakes are proof that you're trying.": "الأخطاء دليل على أنك تحاول.", "Focus on progress, not perfection.": "ركّز على التقدّم، لا على الكمال.", "Your future self will thank you for studying today.": "ستشكر نفسك في المستقبل لأنك ذاكرت اليوم.", "One more question is one more thing you know.": "كل سؤال إضافي هو معلومة جديدة تعرفها.", "You don't have to be great to start, but you have to start to be great.": "لا يلزم أن تكون متميزاً لتبدأ، لكن يلزم أن تبدأ لتكون متميزاً.", "Learning never exhausts the mind.": "التعلّم لا يُتعب العقل أبداً.", "Daily goal done! Amazing work today.": "حققت هدف اليوم! عمل رائع.", "Daily goal reached! Amazing work today.": "وصلت إلى هدفك اليومي! عمل رائع اليوم.", "Connect the AI to get started": "اربط الذكاء الاصطناعي لتبدأ", "Paste your free Gemini API key in Settings. It stays on this device.": "الصق مفتاح Gemini API المجاني في الإعدادات. يبقى محفوظاً على هذا الجهاز فقط.", "Open settings": "افتح الإعدادات", "Answer a few questions and your subjects will show up here, with your level in each.": "أجب عن بعض الأسئلة وستظهر موادك هنا مع مستواك في كل منها.", "Pick a subject": "اختر مادة", "No mistakes saved yet. Answer some questions first.": "لا توجد أخطاء محفوظة بعد. أجب عن بعض الأسئلة أولاً.", "What do you want to study today?": "ماذا تريد أن تذاكر اليوم؟", "Chat about anything: your files, homework, plans, or just how your day is going.": "تحدّث عن أي شيء: ملفاتك، واجباتك، خططك، أو حتى كيف كان يومك.", "Explain my file simply": "اشرح ملفي ببساطة", "Quiz me on my file": "اختبرني في ملفي", "Show me a picture of a volcano": "أرني صورة بركان", "Help me make a study plan for tonight": "ساعدني في وضع خطة مذاكرة لهذه الليلة", "Send pictures": "أرسل صوراً", "Paste with Ctrl+V": "الصق بـ Ctrl+V", "Screenshot your lesson": "صوّر شاشة درسك", "Ask to see any picture": "اطلب رؤية أي صورة", "Enter to send · Shift+Enter for a new line · Ctrl+V pastes a picture": "Enter للإرسال · Shift+Enter لسطر جديد · Ctrl+V للصق صورة", "The main points, quick to read": "أهم النقاط، تُقرأ بسرعة", "Topics, key points and review questions": "المواضيع وأهم النقاط وأسئلة للمراجعة", "Every important word, explained": "كل كلمة مهمة مع شرحها", "Easy words and everyday examples": "كلمات سهلة وأمثلة من الحياة اليومية", "Ticked files:": "الملفات المحددة:", "Turn your files into notes": "حوّل ملفاتك إلى ملاحظات", "Pick a style above, tick your files in My files, then press \"Make it\".": "اختر نوعاً من الأعلى، وحدّد ملفاتك في ملفاتي، ثم اضغط \"أنشئ\".", "Learn the key facts": "تعلّم أهم المعلومات", "Make flashcards from your ticked files. Click a card to flip it, then mark the ones you know.": "أنشئ بطاقات من ملفاتك المحددة. اضغط على البطاقة لقلبها، ثم علّم البطاقات التي تعرفها.", "Test yourself": "اختبر نفسك", "Make a multiple-choice quiz from your ticked files. Questions about a picture in your PDF show that picture.": "أنشئ اختبار اختيار من متعدد من ملفاتك المحددة. الأسئلة عن صورة في ملف PDF تعرض تلك الصورة.", "Questions are written for your grade and level, with an explanation for every answer.": "الأسئلة مكتوبة لصفك ومستواك، مع شرح لكل إجابة.", "Not started yet": "لم تبدأ بعد", "Ticked files are used by Ask, Summary, Flashcards and Quiz.": "الملفات المحددة تُستخدم في اسأل والملخص والبطاقات والاختبار.", "Add files": "إضافة ملفات", "Paste notes": "لصق ملاحظات", "No files yet": "لا توجد ملفات بعد", "Add PDFs, pictures or notes. You can also drag files onto this window.": "أضف ملفات PDF أو صوراً أو ملاحظات. يمكنك أيضاً سحب الملفات إلى هذه النافذة.", "AI and key": "الذكاء الاصطناعي والمفتاح", "Appearance": "المظهر", "Profile": "ملفي الشخصي", "My data": "بياناتي", "No key yet? Get a free one at": "ليس لديك مفتاح؟ احصل على واحد مجاناً من", "Make the app look the way you like. You see the changes straight away.": "اجعل التطبيق يبدو كما تحب. سترى التغييرات فوراً.", "Dark": "داكن", "Automatic": "تلقائي", "Blue": "أزرق", "Green": "أخضر", "Purple": "بنفسجي", "Orange": "برتقالي", "Pink": "وردي", "Red": "أحمر", "Your name, your daily goal, and the starting choices for Practice.": "اسمك وهدفك اليومي والخيارات الافتراضية للتدريب.", "Your name": "اسمك", "Daily goal": "الهدف اليومي", "10 questions a day": "10 أسئلة يومياً", "20 questions a day": "20 سؤالاً يومياً", "30 questions a day": "30 سؤالاً يومياً", "50 questions a day": "50 سؤالاً يومياً", "Clear chat": "مسح المحادثة", "Remove all my files": "إزالة كل ملفاتي", "Reset my progress and mistakes": "حذف تقدّمي وأخطائي", "Forget my API key": "حذف مفتاح API", "Reset everything": "إعادة ضبط كل شيء", "Add to my files": "أضف إلى ملفاتي", "OK": "حسناً", "Chat about your files, homework, or anything else": "تحدّث عن ملفاتك أو واجباتك أو أي شيء آخر", "Copy": "نسخ", "Copied": "تم النسخ", "Turn your ticked files into notes": "حوّل ملفاتك المحددة إلى ملاحظات", "Making flashcards...": "جارٍ إنشاء البطاقات...", "Previous": "السابق", "Next": "التالي", "I know:": "أعرفها:", "Question": "سؤال", "Click to flip": "اضغط للقلب", "Answer": "الإجابة", "Still learning": "ما زلت أتعلّمها", "I know it": "أعرفها", "Shuffle": "خلط", "Space flips the card · arrow keys move": "المسافة تقلب البطاقة · الأسهم للتنقل", "Test yourself on your files": "اختبر نفسك في ملفاتك", "Answered": "تمت الإجابة", "Score": "النتيجة", "Pick a subject, a grade and a level": "اختر مادة وصفاً ومستوى", "Subjects": "المواد", "Choose your grade, level and topic, then start.": "اختر صفك ومستواك والموضوع، ثم ابدأ.", "Warm up": "للإحماء", "Normal level": "مستوى عادي", "Challenge me": "تحدَّني", "Your practice": "تدريبك", "Topic": "الموضوع", "A mix of topics": "مواضيع متنوعة", "Answers and explanations right away.": "الإجابات والشرح فوراً.", "Timed. Answers are shown only after you submit.": "بوقت محدد. تظهر الإجابات بعد التسليم فقط.", "Your streak, scores and mistakes": "أيامك المتتالية ونتائجك وأخطاؤك", "Remove this file?": "إزالة هذا الملف؟", "Added to My files:": "أُضيف إلى ملفاتي:", "Something went wrong": "حدث خطأ ما", "Tick a file first": "حدّد ملفاً أولاً", "Tick at least one file in My files, or add a new one.": "حدّد ملفاً واحداً على الأقل في ملفاتي، أو أضف ملفاً جديداً.", "Open My files": "افتح ملفاتي", "PDF file": "ملف PDF", "Picture": "صورة", "is too big (over 15 MB). Try a smaller file.": "كبير جداً (أكثر من 15 ميغابايت). جرّب ملفاً أصغر.", "isn't supported yet. Use PDF, .txt, .md, or an image. For Word files, save them as PDF first.": "غير مدعوم بعد. استخدم PDF أو txt أو md أو صورة. ملفات Word احفظها بصيغة PDF أولاً.", "Couldn't add": "تعذّرت إضافة", "Tick at least one file in My files first.": "حدّد ملفاً واحداً على الأقل في ملفاتي أولاً.", "Google is busy, retrying with": "Google مشغول، إعادة المحاولة باستخدام", "Read aloud isn't supported in this browser.": "القراءة بصوت عالٍ غير مدعومة في هذا المتصفح.", "No mistakes left to review. Great job!": "لا توجد أخطاء متبقية للمراجعة. عمل رائع!", "Screenshots aren't supported in this browser.": "تصوير الشاشة غير مدعوم في هذا المتصفح.", "That picture couldn't be opened.": "تعذّر فتح هذه الصورة.", "You know all the cards!": "أنت تعرف كل البطاقات!", "cards learned. Great work.": "بطاقة تعلّمتها. عمل رائع.", "Go through them again": "راجعها مرة أخرى", "Make new cards": "أنشئ بطاقات جديدة", "No flashcards came back. Please try again.": "لم تصل أي بطاقات. حاول مرة أخرى.", "You got": "أجبت عن", "right.": "بشكل صحيح.", "Change settings": "تغيير الخيارات", "New questions": "أسئلة جديدة", "New subject": "مادة جديدة", "Leave the exam? It won't be graded.": "هل تريد مغادرة الاختبار؟ لن يتم تصحيحه.", "Leave": "مغادرة", "Questions left blank:": "أسئلة بدون إجابة:", "Submit anyway?": "هل تريد التسليم على أي حال؟", "Submit": "تسليم", "No questions came back. Please try again.": "لم تصل أي أسئلة. حاول مرة أخرى.", "Settings saved": "تم حفظ الإعدادات", "Add your API key in Settings": "أضف مفتاح API في الإعدادات", "Paste your API key in the box above first.": "الصق مفتاح API في المربع أعلاه أولاً.", "Clear the chat?": "مسح المحادثة؟", "Clear": "مسح", "Chat cleared": "تم مسح المحادثة", "Remove ALL your files? This can't be undone.": "إزالة كل ملفاتك؟ لا يمكن التراجع عن ذلك.", "Remove all": "إزالة الكل", "All files removed": "تمت إزالة كل الملفات", "Delete your progress, streak and saved mistakes?": "حذف تقدّمك وأيامك المتتالية وأخطائك المحفوظة؟", "Delete": "حذف", "Progress reset": "تمت إعادة ضبط التقدّم", "Forget your API key on this device?": "حذف مفتاح API من هذا الجهاز؟", "Forget": "حذف", "Reset EVERYTHING? Your key, settings and all files will be deleted.": "إعادة ضبط كل شيء؟ سيتم حذف مفتاحك وإعداداتك وكل ملفاتك.", "Paste some notes first.": "الصق بعض الملاحظات أولاً.", "Couldn't open your saved files:": "تعذّر فتح ملفاتك المحفوظة:", "Add a picture": "أضف صورة", "Take a screenshot": "التقط صورة للشاشة", "Finding pictures...": "جارٍ البحث عن صور...", "No pictures found.": "لم يتم العثور على صور.", "3. Send pictures with 📎, paste them with Ctrl+V, or take a screenshot of your lesson with 📸. Ask to see a picture of anything.": "3. أرسل صوراً عبر 📎، أو الصقها بـ Ctrl+V، أو التقط صورة لدرسك عبر 📸. واطلب رؤية صورة لأي شيء.", "Say anything or ask about your files... (Enter to send, Shift+Enter for a new line)": "قل أي شيء أو اسأل عن ملفاتك... (Enter للإرسال، Shift+Enter لسطر جديد)", "2. Chat here about anything: your files, homework, plans, or just how your day is going.": "2. تحدّث هنا عن أي شيء: ملفاتك، واجباتك، خططك، أو كيف كان يومك.", "When it uses your files, it says which one.": "عندما يستخدم ملفاتك، يذكر أي ملف.", "Beginner": "مبتدئ", "Intermediate": "متوسط", "Advanced": "متقدم", "🎓 Homework & exams": "🎓 الواجبات والاختبارات", "Homework and exams made for you": "واجبات واختبارات مصمّمة لك", "They use your past answers to find what you understand and what you don't, then focus on your weak spots.": "تعتمد على إجاباتك السابقة لتعرف ما تفهمه وما لا تفهمه، ثم تركّز على نقاط ضعفك.", "Subject": "المادة", "Questions": "الأسئلة", "Make homework": "أنشئ واجباً", "Start exam": "ابدأ الاختبار", "Homework: answers and explanations right away. Exam: timed, answers shown only after you submit.": "الواجب: الإجابات والشرح فوراً. الاختبار: بوقت محدد، والإجابات تظهر بعد التسليم فقط.", "No answers yet in this subject, so your first homework or exam will be medium level. It gets smarter as you answer.": "لا توجد إجابات بعد في هذه المادة، لذلك سيكون أول واجب أو اختبار بمستوى متوسط. سيتحسّن كلما أجبت أكثر.", "Your level:": "مستواك:", "correct in your last": "صحيحة في آخر", "answers": "إجابة", "Needs work:": "يحتاج تحسين:", "Strong at:": "متميز في:", "recent mistakes will be targeted": "أخطاء حديثة سيتم التركيز عليها", "Back": "رجوع", "Exam": "اختبار", "Homework": "واجب", "New homework": "واجب جديد", "Preparing your exam...": "جارٍ تجهيز اختبارك...", "Answer everything, then press Submit.": "أجب عن كل الأسئلة، ثم اضغط تسليم.", "Submit exam": "تسليم الاختبار", "⚪ Not answered.": "⚪ لم تتم الإجابة.", "Time's up!": "انتهى الوقت!", "🏆 Excellent!": "🏆 ممتاز!", "🌟 Very good!": "🌟 جيد جداً!", "👍 Good, keep going.": "👍 جيد، استمر.", "💪 Keep practising. Your mistakes are saved for review.": "💪 استمر في التدرّب. أخطاؤك محفوظة للمراجعة.", "New exam": "اختبار جديد", "Homework on my mistakes": "واجب على أخطائي", "📄 My sources (ticked files)": "📄 مصادري (الملفات المحددة)", "Counting and numbers": "العدّ والأعداد", "Shapes": "الأشكال", "Telling time": "قراءة الساعة", "Money": "النقود", "Division": "القسمة", "Area and perimeter": "المساحة والمحيط", "Decimals": "الكسور العشرية", "Ratios and proportions": "النسبة والتناسب", "Negative numbers": "الأعداد السالبة", "Statistics and probability": "الإحصاء والاحتمالات", "Functions and graphs": "الدوال والرسوم البيانية", "Sequences and series": "المتتابعات والمتسلسلات", "Logarithms": "اللوغاريتمات", "Push and pull": "الدفع والسحب", "Magnets": "المغناطيس", "Light and shadows": "الضوء والظل", "Sound": "الصوت", "Heat": "الحرارة", "Pressure": "الضغط", "Newton's laws": "قوانين نيوتن", "Momentum": "الزخم", "Electromagnetism": "الكهرومغناطيسية", "Nuclear physics": "الفيزياء النووية", "Materials and their properties": "المواد وخصائصها", "Mixtures and solutions": "المخاليط والمحاليل", "Chemical bonding": "الروابط الكيميائية", "Balancing equations": "موازنة المعادلات", "Moles": "المول", "Organic chemistry": "الكيمياء العضوية", "Living and non-living things": "الكائنات الحية وغير الحية", "Food chains": "السلاسل الغذائية", "Photosynthesis": "البناء الضوئي", "Body systems": "أجهزة الجسم", "DNA": "الحمض النووي DNA", "Evolution": "التطور", "Five senses": "الحواس الخمس", "Water cycle": "دورة الماء", "Solar system": "المجموعة الشمسية", "Alphabet and phonics": "الحروف والأصوات", "Punctuation": "علامات الترقيم", "Writing essays": "كتابة المقالات", "Literature": "الأدب", "My family and community": "عائلتي ومجتمعي", "Famous people": "شخصيات مشهورة", "Modern history": "التاريخ الحديث", "Landforms": "تضاريس الأرض", "Population": "السكان", "Using a computer": "استخدام الحاسب", "Python": "بايثون", "Networks": "الشبكات", "Databases": "قواعد البيانات", "Loading picture...": "جارٍ تحميل الصورة...", "📈 Progress": "📈 تقدّمي", "day streak": "أيام متتالية", "questions today": "أسئلة اليوم", "correct overall": "نسبة الإجابات الصحيحة", "mistakes to review": "أخطاء للمراجعة", "My mistakes": "أخطائي", "Every question you get wrong is saved here. Get it right in review and it's removed.": "كل سؤال تخطئ فيه يُحفظ هنا. أجب عنه بشكل صحيح في المراجعة وسيُحذف.", "Practise my mistakes": "تدرّب على أخطائي", "Last 14 days": "آخر 14 يوماً", "By subject": "حسب المادة", "Answer some questions in Practice or Quiz to see your scores here.": "أجب عن بعض الأسئلة في التدريب أو الاختبار لترى نتائجك هنا.", "more": "أخرى", "Back to progress": "العودة إلى التقدّم", "Mistake review": "مراجعة الأخطاء", "Review again": "راجع مرة أخرى", "Read aloud": "قراءة بصوت عالٍ", "📈 Reset my progress and mistakes": "📈 حذف تقدّمي وأخطائي", "Writing questions...": "جارٍ كتابة الأسئلة...", "Tick at least one source on the left first.": "حدّد مصدراً واحداً على الأقل أولاً."} };
+Object.assign(BUILTIN_UI.Arabic, { // local AI
+  "Chrome's built-in AI (free, no key)": "ذكاء Chrome المدمج (مجاني، بدون مفتاح)",
+  "Use it when Gemini runs out or there's no key": "استخدمه عندما تنتهي أسئلة Gemini أو لا يوجد مفتاح",
+  "Always use it instead of Gemini": "استخدمه دائماً بدلاً من Gemini",
+  "Don't use it": "لا تستخدمه",
+  "Download Chrome's AI": "تنزيل ذكاء Chrome",
+  "Downloading Chrome's AI...": "جارٍ تنزيل ذكاء Chrome...",
+  "Downloading Chrome's translator...": "جارٍ تنزيل مترجم Chrome...",
+  "Chrome's built-in AI (on this computer)": "ذكاء Chrome المدمج (على هذا الجهاز)",
+  "Starting Chrome's built-in AI...": "جارٍ تشغيل ذكاء Chrome المدمج...",
+  "Translating for Chrome's AI...": "جارٍ الترجمة لذكاء Chrome...",
+  "Chrome's built-in AI is writing...": "ذكاء Chrome المدمج يكتب...",
+  "Translating...": "جارٍ الترجمة...",
+  "Chrome's built-in AI is ready": "ذكاء Chrome المدمج جاهز",
+  "Gemini is out of free questions for now, so Chrome's built-in AI answered. It's weaker than Gemini, so check important answers.": "انتهت أسئلة Gemini المجانية حالياً، فأجاب ذكاء Chrome المدمج. هو أضعف من Gemini، فتأكد من الإجابات المهمة.",
+  "This computer can't run Chrome's built-in AI. It needs a computer with 22 GB of free space and either 16 GB of memory or a graphics card with more than 4 GB.": "هذا الجهاز لا يستطيع تشغيل ذكاء Chrome المدمج. يحتاج جهازاً فيه 22 جيجابايت مساحة فارغة، وذاكرة 16 جيجابايت أو بطاقة رسوميات بأكثر من 4 جيجابايت.",
+  "Ready on this computer. It's free, needs no key and works without internet, but it's much weaker than Gemini, especially with long, scanned or Arabic files, so check important answers.": "جاهز على هذا الجهاز. مجاني وبدون مفتاح ويعمل بدون إنترنت، لكنه أضعف بكثير من Gemini، خاصة مع الملفات الطويلة أو الممسوحة ضوئياً أو العربية، فتأكد من الإجابات المهمة.",
+  "Free and needs no key. Chrome downloads it once (a few GB), then it runs on this computer. It's weaker than Gemini.": "مجاني وبدون مفتاح. ينزّله Chrome مرة واحدة (بضعة جيجابايت)، ثم يعمل على هذا الجهاز. هو أضعف من Gemini.",
+  "It writes English, Spanish, Japanese, German and French itself. For other languages, like Arabic, the app translates with Chrome's translator, so answers can sound a bit stiff.": "يكتب بنفسه بالإنجليزية والإسبانية واليابانية والألمانية والفرنسية. أما اللغات الأخرى مثل العربية فيترجمها التطبيق بمترجم Chrome، لذلك قد تبدو الإجابات غير طبيعية قليلاً.",
+  "Chrome's built-in AI needs a one-time download first. Open Settings, then AI and key, and press \"Download Chrome's AI\".": "يحتاج ذكاء Chrome المدمج إلى تنزيل لمرة واحدة أولاً. افتح الإعدادات ثم الذكاء الاصطناعي والمفتاح، واضغط \"تنزيل ذكاء Chrome\".",
+  "That's too much for Chrome's built-in AI at once. Tick fewer files, or ask about a smaller part.": "هذا كثير على ذكاء Chrome المدمج دفعة واحدة. حدّد ملفات أقل، أو اسأل عن جزء أصغر.",
+  "Chrome's built-in AI didn't return an answer. Try again or rephrase.": "لم يُرجع ذكاء Chrome المدمج إجابة. حاول مرة أخرى أو أعد صياغة السؤال.",
+  "Chrome's built-in AI couldn't find the answers in your file. It's much weaker than Gemini, especially with long, scanned or Arabic files. Try a smaller file, or use Gemini: add your free Gemini key in Settings, or wait until its free questions come back.": "لم يجد ذكاء Chrome المدمج الإجابات في ملفك. هو أضعف بكثير من Gemini، خاصة مع الملفات الطويلة أو الممسوحة ضوئياً أو العربية. جرّب ملفاً أصغر، أو استخدم Gemini: أضف مفتاح Gemini المجاني في الإعدادات، أو انتظر حتى تعود أسئلته المجانية.",
+  "Chrome's built-in AI can't read your file on this computer. It's a scanned PDF or a picture, and Chrome's AI here can't read pictures. Gemini can: add your free Gemini key in Settings, or wait until its free questions come back.": "لا يستطيع ذكاء Chrome المدمج قراءة ملفك على هذا الجهاز، لأنه ملف PDF ممسوح ضوئياً أو صورة، وذكاء Chrome هنا لا يقرأ الصور. أما Gemini فيستطيع: أضف مفتاح Gemini المجاني في الإعدادات، أو انتظر حتى تعود أسئلته المجانية.",
+  "Chrome's free built-in AI only works in Google Chrome on a computer, not on phones or tablets. Here, Study Notebook uses your Gemini key.": "ذكاء Chrome المدمج المجاني يعمل فقط في متصفح Google Chrome على الكمبيوتر، وليس على الجوال أو الجهاز اللوحي. هنا يستخدم دفتر المذاكرة مفتاح Gemini الخاص بك.",
+  "This Chrome is too old for its built-in AI. Update Chrome to version 148 or newer to use it for free, with no key.": "نسخة Chrome هذه قديمة ولا تدعم الذكاء المدمج. حدّث Chrome إلى الإصدار 148 أو أحدث لتستخدمه مجاناً وبدون مفتاح.",
+  "Chrome's free built-in AI only works in Google Chrome on a computer. This browser doesn't have it, so here Study Notebook uses your Gemini key. You can also open Study Notebook in Google Chrome to use it for free, with no key.": "ذكاء Chrome المدمج المجاني يعمل فقط في متصفح Google Chrome على الكمبيوتر. هذا المتصفح لا يحتويه، لذلك يستخدم دفتر المذاكرة هنا مفتاح Gemini الخاص بك. ويمكنك أيضاً فتح دفتر المذاكرة في Google Chrome لتستخدمه مجاناً وبدون مفتاح.",
+  "Copy the link to open in Chrome": "انسخ الرابط لفتحه في Chrome",
+  "Add your Gemini API key in Settings first, or open Study Notebook in Google Chrome on a computer to use Chrome's free built-in AI.": "أضف مفتاح Gemini API في الإعدادات أولاً، أو افتح دفتر المذاكرة في Google Chrome على الكمبيوتر لتستخدم ذكاء Chrome المدمج المجاني.",
+});
 const RTL_LANGS = ["Arabic", "Hebrew", "Persian", "Urdu", "Pashto", "Uyghur"];
 const originals = new WeakMap();
 let trCache = {}, trPending = new Set(), trTried = new Set(), trTimer = null, trBusy = false;
