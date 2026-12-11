@@ -1292,6 +1292,7 @@
             <select id="local-select"><option value="backup">Use it when Gemini runs out or there's no key</option><option value="always">Always use it instead of Gemini</option><option value="off">Don't use it</option></select>
             <p class="set-note" id="local-note"></p>
             <button id="btn-local-get" class="local-get" hidden><i data-ico="download"></i><span>Download Chrome's AI</span></button>
+            <button id="btn-local-link" class="local-get" hidden><i data-ico="copy"></i><span>Copy the link to open in Chrome</span></button>
           </div>
         </div>
         <div class="set-sec" id="sec-mode">
@@ -2247,6 +2248,60 @@ function localErr(e, what) {
   return new Error("Chrome's built-in AI didn't answer. (" + ((e && e.message) || e) + ")");
 }
 
+// Answers like "N/A", "unknown" or "-" mean Chrome's AI didn't find the answer. They are never shown
+// (the translator turns "N/A" into "نا"). Note: "Na" (sodium) is a real answer, so it isn't here.
+const LOCAL_BLANK = /^(n\s*\/\s*a|n\.\s*a\.?|not (available|applicable|provided|specified|mentioned|given|stated|found|known|included|listed)( in the (sources?|texts?|files?|documents?|passages?))?|not in the (sources?|texts?|files?|documents?|passages?)|unknown|null|undefined|nil|tbd|tba|no (answer|information|info|data)( (available|provided|given))?|information not (available|provided|given)|[-\u2013\u2014_.\u2026?\s]*|\u0646\u0627|\u0644\u0627 \u064a\u0646\u0637\u0628\u0642|\u0644\u0627 \u064a\u0648\u062c\u062f|\u0644\u0627 \u062a\u0648\u062c\u062f( \u0645\u0639\u0644\u0648\u0645\u0627\u062a| \u0625\u062c\u0627\u0628\u0629)?|\u063a\u064a\u0631 (\u0645\u062a\u0648\u0641\u0631|\u0645\u062a\u0627\u062d|\u0645\u0639\u0631\u0648\u0641|\u0645\u062d\u062f\u062f|\u0645\u0630\u0643\u0648\u0631|\u0645\u0648\u062c\u0648\u062f)\u0629?)$/i;
+const LOCAL_CORE = new Set(["front", "back", "question", "options", "title", "body", "lesson", "answer"]); // without these an item is useless
+function localBlank(s) {
+  return typeof s === "string" && LOCAL_BLANK.test(s.trim().replace(/^["'\u201c\u201d\u00ab(\[]+|["'\u201c\u201d\u00bb)\].:]+$/g, "").trim());
+}
+// Takes out blank answers. An item missing a main part (like the back of a flashcard) is dropped;
+// a blank extra (like a caption) is just left out. Returns null when the whole thing is unusable.
+function localClean(v, key) {
+  if (typeof v === "string") return LOCAL_KEEP_KEYS.has(key) || !localBlank(v) ? v : null;
+  if (Array.isArray(v)) {
+    const out = [];
+    for (const x of v) {
+      const c = localClean(x, key);
+      if (c === null) { if (typeof x === "string") return null; continue; } // a blank option spoils the question
+      out.push(c);
+    }
+    return out;
+  }
+  if (v && typeof v === "object") {
+    const out = {};
+    for (const k of Object.keys(v)) {
+      const c = localClean(v[k], k);
+      if (c === null) { if (LOCAL_CORE.has(k)) return null; continue; }
+      out[k] = c;
+    }
+    return out;
+  }
+  return v;
+}
+function localNoAnswer() {
+  return new Error("Chrome's built-in AI couldn't find the answers in your file. It's much weaker than Gemini, especially with long, scanned or Arabic files. Try a smaller file, or use Gemini: add your free Gemini key in Settings, or wait until its free questions come back.");
+}
+function localCantRead() {
+  return new Error("Chrome's built-in AI can't read your file on this computer. It's a scanned PDF or a picture, and Chrome's AI here can't read pictures. Gemini can: add your free Gemini key in Settings, or wait until its free questions come back.");
+}
+// For answers written as JSON Lines (quizzes, lessons): drops the lines with blank answers, and counts them.
+function localCleanLines(text, count) {
+  const lines = String(text).split("\n");
+  const out = [];
+  for (const line of lines) {
+    const t = line.trim().replace(/,\s*$/, "");
+    if (t.startsWith("{") && t.endsWith("}")) {
+      let v = null;
+      try { v = JSON.parse(t); } catch (e) {}
+      if (v && typeof v === "object" && localClean(v, "") === null) { if (count) count.bad++; continue; }
+      if (v && count) count.good++;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 // The language the answer should be in, as a code like "ar" or "en".
 function localAnswerLang(contents, system) {
   if (settings.lang !== "Auto") return LANG_CODES[settings.lang] || "en";
@@ -2310,7 +2365,7 @@ async function localTranslateJson(tr, v, key) {
 }
 // Translates the answer while it is being written. Code blocks (like drawings) stay as they are,
 // JSON objects (quiz questions, lesson pages) get only their words translated.
-function localOutTranslator(tr, onText) {
+function localOutTranslator(tr, onText, count) {
   let pending = "", outText = "", chain = Promise.resolve(), block = null;
   const push = (s) => { outText += s; if (onText) onText(outText); };
   const doLine = async (line) => {
@@ -2319,14 +2374,14 @@ function localOutTranslator(tr, onText) {
     if (block && block.kind === "json") {
       block.lines.push(line);
       const j = tryJson(block.lines.join("\n"));
-      if (j) { push(await jsonOut(block.lines.join("\n"), j) + "\n"); block = null; }
+      if (j) { const o = await jsonOut(block.lines.join("\n"), j); if (o !== null) push(o + "\n"); block = null; }
       else if (block.lines.length > 40) await flushAsText();
       return;
     }
     if (/^(```|~~~)/.test(t)) { block = { kind: "code", lines: [line] }; return; }
     if ((t.startsWith("{") || /^\[\s*(\{|"|$)/.test(t)) && /\p{L}/u.test(t)) {
       const j = tryJson(line);
-      if (j) { push(await jsonOut(line, j) + "\n"); return; }
+      if (j) { const o = await jsonOut(line, j); if (o !== null) push(o + "\n"); return; }
       block = { kind: "json", lines: [line] };
       return;
     }
@@ -2335,10 +2390,15 @@ function localOutTranslator(tr, onText) {
   // Something that looked like JSON but wasn't: translate it as normal lines.
   const flushAsText = async () => { const ls = block.lines; block = null; for (const l of ls) push(await localTranslateLine(tr, l) + "\n"); };
   const tryJson = (s) => { const c = s.trim().replace(/,\s*$/, ""); try { const v = JSON.parse(c); return v && typeof v === "object" ? { v } : null; } catch (e) { return null; } };
+  // Blank answers ("N/A") are dropped before and after translating, so they never show as "نا".
   const jsonOut = async (raw, j) => {
     const comma = /,\s*$/.test(raw.trim()) ? "," : "";
     const indent = (raw.match(/^\s*/) || [""])[0];
-    return indent + JSON.stringify(await localTranslateJson(tr, j.v, "")) + comma;
+    let v = localClean(j.v, "");
+    if (v !== null) v = localClean(await localTranslateJson(tr, v, ""), "");
+    if (v === null) { if (count) count.bad++; return null; }
+    if (count && !Array.isArray(v)) count.good++;
+    return indent + JSON.stringify(v) + comma;
   };
   return {
     feed(full, prevLen) {
@@ -2373,11 +2433,20 @@ function pdfTextOf(src) {
         const tc = await (await doc.getPage(i)).getTextContent();
         out += `\n[Page ${i}]\n` + tc.items.map(it => (it.str || "") + (it.hasEOL ? "\n" : " ")).join("");
       }
+      // Some PDFs keep Arabic as special "shape" letters that the translator can't read: turn them back into normal letters.
+      out = out.replace(/[\uFB50-\uFDFF\uFE70-\uFEFF]+/g, m => m.normalize("NFKC"));
       return { text: out, pages: doc.numPages };
     })();
     pdfTextCache[src.id].catch(() => { delete pdfTextCache[src.id]; });
   }
   return pdfTextCache[src.id];
+}
+// A scanned PDF has no real text (or only a page number or a stamp), and a broken one gives unreadable signs.
+function pdfTextUsable(text, pages) {
+  const t = text.replace(/\[Page \d+\]/g, "");
+  const letters = (t.match(/\p{L}/gu) || []).length;
+  const bad = (t.match(/[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000E-\u001F]/g) || []).length;
+  return letters > 40 && letters >= 60 * Math.min(pages || 1, 5) && bad < letters * 0.1;
 }
 function canvasBlob(canvas) { return new Promise(r => canvas.toBlob(b => r(b), "image/jpeg", 0.85)); }
 
@@ -2390,17 +2459,17 @@ async function localPieces(parts) {
     let file = null;
     if (p.inlineData) file = { mime: p.inlineData.mimeType, data: p.inlineData.data };
     else if (p.fileData && fileInline[p.fileData.fileUri]) { const s = fileInline[p.fileData.fileUri]; file = { mime: s.mime, data: s.data, id: s.id }; }
-    if (!file) { out.push({ type: "text", value: "(a file that couldn't be read here)" }); continue; }
+    if (!file) { out.push({ type: "text", value: "(a file that couldn't be read here)", unread: true }); continue; }
     const known = file.id ? null : sources.find(s => s.data === file.data);
     const src = { id: file.id || (known && known.id) || ("x" + file.data.length + file.data.slice(-24)), mime: file.mime, data: file.data };
     if (/^image\//.test(file.mime)) {
-      out.push({ type: "image", value: new Blob([base64ToBytes(file.data)], { type: file.mime }) });
+      out.push({ type: "image", value: new Blob([base64ToBytes(file.data)], { type: file.mime }), file: true });
     } else if (file.mime === "application/pdf") {
       const { text, pages } = await pdfTextOf(src);
-      if (text.replace(/\[Page \d+\]|\s/g, "").length > 40) out.push({ type: "text", value: text.trim() + "\n=== END OF FILE ===", src: true });
-      else for (let n = 1; n <= Math.min(3, pages); n++) out.push({ type: "image", value: await canvasBlob(await pageCanvas(src, n)) });
+      if (pdfTextUsable(text, pages)) out.push({ type: "text", value: text.trim() + "\n=== END OF FILE ===", src: true, file: true });
+      else for (let n = 1; n <= Math.min(3, pages); n++) out.push({ type: "image", value: await canvasBlob(await pageCanvas(src, n)), file: true });
     } else {
-      out.push({ type: "text", value: "(a file that couldn't be read here)" });
+      out.push({ type: "text", value: "(a file that couldn't be read here)", unread: true });
     }
   }
   return out;
@@ -2426,7 +2495,8 @@ async function localGemini(contents, generationConfig, sysBase, onText, system) 
   const langRule = !native
     ? " Always write your whole reply in English."
     : settings.lang === "Auto" ? " Reply in the same language the student writes in." : ` Always write your whole reply in ${settings.lang}.`;
-  const sys = sysBase + langRule;
+  const sys = sysBase + langRule +
+    " Use only what the sources and the student give you. Never write N/A, \"unknown\" or an empty answer: leave out anything you can't answer from them.";
 
   // Earlier turns of a chat go in as plain text; the last message can have pictures.
   const turns = contents.slice(0, -1).slice(-6);
@@ -2450,9 +2520,15 @@ async function localGemini(contents, generationConfig, sysBase, onText, system) 
   catch (e) {
     if (!withImages || e.name === "NotAllowedError" || e.name === "QuotaExceededError") throw localErr(e);
     // This computer can't read pictures with it: go on without them.
-    pieces = pieces.map(x => x.type === "image" ? { type: "text", value: "(a picture the AI can't see here)" } : x);
+    pieces = pieces.map(x => x.type === "image" ? { type: "text", value: "(a picture the AI can't see here)", unread: true } : x);
     withImages = false;
     try { session = await make(false); } catch (e2) { throw localErr(e2); }
+  }
+  // The student's files can't be read here at all (scanned pages and no picture reading): say so instead of guessing.
+  // In the chat it still answers, because the question may not be about the file.
+  if (system !== CHAT_SYSTEM && pieces.some(x => x.file || x.unread) && !pieces.some(x => x.file && (x.src || x.type === "image"))) {
+    try { session.destroy(); } catch (e) {}
+    throw localCantRead();
   }
 
   try {
@@ -2484,19 +2560,35 @@ async function localGemini(contents, generationConfig, sysBase, onText, system) 
     const json = generationConfig && generationConfig.responseMimeType === "application/json";
     if (json && generationConfig.responseSchema) opts.responseConstraint = toJsonSchema(generationConfig.responseSchema);
     setStatus("Chrome's built-in AI is writing...");
-    const outTr = tout && !json ? localOutTranslator(tout, onText) : null;
+    const count = { good: 0, bad: 0 }; // answers kept and answers dropped because they were blank ("N/A")
+    const outTr = tout && !json ? localOutTranslator(tout, onText, count) : null;
     let full = "";
     try {
       const stream = session.promptStreaming(ready, opts);
       for await (const chunk of stream) {
         const prev = full.length;
         full = full && chunk.startsWith(full) && chunk.length > full.length ? chunk : full + chunk; // some Chrome versions send the whole text so far
-        if (outTr) outTr.feed(full, prev); else if (onText && !json) onText(full);
+        if (outTr) outTr.feed(full, prev); else if (onText && !json) onText(localCleanLines(full));
       }
     } catch (e) { throw localErr(e); }
-    if (!full.trim()) throw new Error("Chrome's built-in AI didn't return an answer. Try again or rephrase.");
-    if (outTr) { setStatus("Translating..."); full = await outTr.end(); }
-    else if (tout && json) { setStatus("Translating..."); try { full = JSON.stringify(await localTranslateJson(tout, parseJson(full), "")); } catch (e) {} }
+    if (!full.trim() || localBlank(full)) throw localNoAnswer();
+    if (json) {
+      // Flashcards and other JSON: drop blank items, then translate what's left and check again.
+      let v = null;
+      try { v = parseJson(full); } catch (e) {}
+      if (v !== null) {
+        const before = Array.isArray(v) ? v.length : 1;
+        v = localClean(v, "");
+        if (v !== null && tout) { setStatus("Translating..."); v = localClean(await localTranslateJson(tout, v, ""), ""); }
+        const after = v === null ? 0 : Array.isArray(v) ? v.length : 1;
+        if (!after || after * 2 < before) throw localNoAnswer(); // most answers were blank: it couldn't read the file
+        full = JSON.stringify(v);
+      }
+    } else {
+      if (outTr) { setStatus("Translating..."); full = await outTr.end(); }
+      else full = localCleanLines(full, count);
+      if (!full.trim() || localBlank(full) || (count.bad && count.good < count.bad)) throw localNoAnswer();
+    }
     if (onText) onText(full);
     return full;
   } finally {
@@ -2520,16 +2612,19 @@ async function runLocal(contents, generationConfig, sysBase, onText, system, asB
 async function renderLocalSettings() {
   const box = $("local-ai");
   if (!box) return;
-  if (!localAiExists()) { box.hidden = true; return; }
   box.hidden = false;
+  $("btn-local-link").hidden = true;
+  if (!localAiExists()) { localElsewhere(); return; }
+  const a0 = await localCheck();
+  if (a0 === "unavailable" && localWhere() !== "chrome") { localElsewhere(); return; } // a browser like Brave that has the API but not Google's model
   $("local-select").value = localAiMode();
-  const a = await localCheck();
+  const a = a0;
   const note = $("local-note"), btn = $("btn-local-get");
   const lang = settings.lang !== "Auto" ? (LANG_CODES[settings.lang] || "en") : "";
   const bridged = lang && !LOCAL_LANGS.includes(lang.split("-")[0]);
   const lines = [];
   if (a === "unavailable") lines.push("This computer can't run Chrome's built-in AI. It needs a computer with 22 GB of free space and either 16 GB of memory or a graphics card with more than 4 GB.");
-  else if (a === "available") lines.push("Ready on this computer. It's free, needs no key and works without internet, but it's weaker than Gemini, so check important answers.");
+  else if (a === "available") lines.push("Ready on this computer. It's free, needs no key and works without internet, but it's much weaker than Gemini, especially with long, scanned or Arabic files, so check important answers.");
   else lines.push("Free and needs no key. Chrome downloads it once (a few GB), then it runs on this computer. It's weaker than Gemini.");
   if (a !== "unavailable") lines.push("It writes English, Spanish, Japanese, German and French itself. For other languages, like Arabic, the app translates with Chrome's translator, so answers can sound a bit stiff.");
   note.innerHTML = lines.map(t => `<span>${escapeHtml(t)}</span>`).join(" ");
@@ -2540,6 +2635,28 @@ async function renderLocalSettings() {
   btn.hidden = !need;
   $("local-select").hidden = a === "unavailable"; // nothing to choose on a computer that can't run it
   updateStatus();
+}
+// Browsers without Chrome's AI (Brave, Firefox, Safari, Edge, phones): say where it works, and let the student choose.
+function localWhere() {
+  const ua = navigator.userAgent || "";
+  const uad = navigator.userAgentData;
+  if ((uad && uad.mobile) || /Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return "phone";
+  if (uad && (uad.brands || []).some(b => b.brand === "Google Chrome") && !navigator.brave && !/Edg\/|OPR\//.test(ua)) return "chrome";
+  return "other";
+}
+function localElsewhere() {
+  const where = localWhere() === "chrome" ? "old-chrome" : localWhere();
+  $("local-select").hidden = true;
+  $("btn-local-get").hidden = true;
+  const t = where === "phone"
+    ? "Chrome's free built-in AI only works in Google Chrome on a computer, not on phones or tablets. Here, Study Notebook uses your Gemini key."
+    : where === "old-chrome"
+    ? "This Chrome is too old for its built-in AI. Update Chrome to version 148 or newer to use it for free, with no key."
+    : "Chrome's free built-in AI only works in Google Chrome on a computer. This browser doesn't have it, so here Study Notebook uses your Gemini key. You can also open Study Notebook in Google Chrome to use it for free, with no key.";
+  $("local-note").innerHTML = `<span>${escapeHtml(t)}</span>`;
+  const link = typeof siteLink === "function" && location.protocol.startsWith("http") ? siteLink() : "";
+  $("btn-local-link").hidden = where !== "other" || !link;
+  $("btn-local-link").onclick = () => copyText(link);
 }
 async function localDownload() {
   const btn = $("btn-local-get"), note = $("local-note");
@@ -2568,7 +2685,12 @@ async function gemini(contents, generationConfig, system, quiet, onText, effort)
   const sysBase = (system || SYSTEM) + (system === CHAT_SYSTEM ? modeChatRule() : "");
   const canLocal = !quiet && localAiOn();
   if (canLocal && (localAiMode() === "always" || !settings.key || !settings.model)) return runLocal(contents, generationConfig, sysBase, onText, system, false);
-  if (!settings.key) { openSettings(); throw new Error("Add your Gemini API key in Settings first."); }
+  if (!settings.key) {
+    openSettings();
+    // local AI: on a computer without Chrome's AI, say that Chrome is the other free choice
+    if (!localAiOn() && localWhere() === "other") throw new Error("Add your Gemini API key in Settings first, or open Study Notebook in Google Chrome on a computer to use Chrome's free built-in AI.");
+    throw new Error("Add your Gemini API key in Settings first.");
+  }
   if (!settings.model) { openSettings(); throw new Error("Pick an AI model in Settings first."); }
   const langRule = system === CHAT_SYSTEM
     ? (settings.lang === "Auto" ? "" : ` If the student's language is unclear, use ${settings.lang}.`)
@@ -5670,12 +5792,19 @@ Object.assign(BUILTIN_UI.Arabic, { // local AI
   "Chrome's built-in AI is ready": "ذكاء Chrome المدمج جاهز",
   "Gemini is out of free questions for now, so Chrome's built-in AI answered. It's weaker than Gemini, so check important answers.": "انتهت أسئلة Gemini المجانية حالياً، فأجاب ذكاء Chrome المدمج. هو أضعف من Gemini، فتأكد من الإجابات المهمة.",
   "This computer can't run Chrome's built-in AI. It needs a computer with 22 GB of free space and either 16 GB of memory or a graphics card with more than 4 GB.": "هذا الجهاز لا يستطيع تشغيل ذكاء Chrome المدمج. يحتاج جهازاً فيه 22 جيجابايت مساحة فارغة، وذاكرة 16 جيجابايت أو بطاقة رسوميات بأكثر من 4 جيجابايت.",
-  "Ready on this computer. It's free, needs no key and works without internet, but it's weaker than Gemini, so check important answers.": "جاهز على هذا الجهاز. مجاني وبدون مفتاح ويعمل بدون إنترنت، لكنه أضعف من Gemini، فتأكد من الإجابات المهمة.",
+  "Ready on this computer. It's free, needs no key and works without internet, but it's much weaker than Gemini, especially with long, scanned or Arabic files, so check important answers.": "جاهز على هذا الجهاز. مجاني وبدون مفتاح ويعمل بدون إنترنت، لكنه أضعف بكثير من Gemini، خاصة مع الملفات الطويلة أو الممسوحة ضوئياً أو العربية، فتأكد من الإجابات المهمة.",
   "Free and needs no key. Chrome downloads it once (a few GB), then it runs on this computer. It's weaker than Gemini.": "مجاني وبدون مفتاح. ينزّله Chrome مرة واحدة (بضعة جيجابايت)، ثم يعمل على هذا الجهاز. هو أضعف من Gemini.",
   "It writes English, Spanish, Japanese, German and French itself. For other languages, like Arabic, the app translates with Chrome's translator, so answers can sound a bit stiff.": "يكتب بنفسه بالإنجليزية والإسبانية واليابانية والألمانية والفرنسية. أما اللغات الأخرى مثل العربية فيترجمها التطبيق بمترجم Chrome، لذلك قد تبدو الإجابات غير طبيعية قليلاً.",
   "Chrome's built-in AI needs a one-time download first. Open Settings, then AI and key, and press \"Download Chrome's AI\".": "يحتاج ذكاء Chrome المدمج إلى تنزيل لمرة واحدة أولاً. افتح الإعدادات ثم الذكاء الاصطناعي والمفتاح، واضغط \"تنزيل ذكاء Chrome\".",
   "That's too much for Chrome's built-in AI at once. Tick fewer files, or ask about a smaller part.": "هذا كثير على ذكاء Chrome المدمج دفعة واحدة. حدّد ملفات أقل، أو اسأل عن جزء أصغر.",
   "Chrome's built-in AI didn't return an answer. Try again or rephrase.": "لم يُرجع ذكاء Chrome المدمج إجابة. حاول مرة أخرى أو أعد صياغة السؤال.",
+  "Chrome's built-in AI couldn't find the answers in your file. It's much weaker than Gemini, especially with long, scanned or Arabic files. Try a smaller file, or use Gemini: add your free Gemini key in Settings, or wait until its free questions come back.": "لم يجد ذكاء Chrome المدمج الإجابات في ملفك. هو أضعف بكثير من Gemini، خاصة مع الملفات الطويلة أو الممسوحة ضوئياً أو العربية. جرّب ملفاً أصغر، أو استخدم Gemini: أضف مفتاح Gemini المجاني في الإعدادات، أو انتظر حتى تعود أسئلته المجانية.",
+  "Chrome's built-in AI can't read your file on this computer. It's a scanned PDF or a picture, and Chrome's AI here can't read pictures. Gemini can: add your free Gemini key in Settings, or wait until its free questions come back.": "لا يستطيع ذكاء Chrome المدمج قراءة ملفك على هذا الجهاز، لأنه ملف PDF ممسوح ضوئياً أو صورة، وذكاء Chrome هنا لا يقرأ الصور. أما Gemini فيستطيع: أضف مفتاح Gemini المجاني في الإعدادات، أو انتظر حتى تعود أسئلته المجانية.",
+  "Chrome's free built-in AI only works in Google Chrome on a computer, not on phones or tablets. Here, Study Notebook uses your Gemini key.": "ذكاء Chrome المدمج المجاني يعمل فقط في متصفح Google Chrome على الكمبيوتر، وليس على الجوال أو الجهاز اللوحي. هنا يستخدم دفتر المذاكرة مفتاح Gemini الخاص بك.",
+  "This Chrome is too old for its built-in AI. Update Chrome to version 148 or newer to use it for free, with no key.": "نسخة Chrome هذه قديمة ولا تدعم الذكاء المدمج. حدّث Chrome إلى الإصدار 148 أو أحدث لتستخدمه مجاناً وبدون مفتاح.",
+  "Chrome's free built-in AI only works in Google Chrome on a computer. This browser doesn't have it, so here Study Notebook uses your Gemini key. You can also open Study Notebook in Google Chrome to use it for free, with no key.": "ذكاء Chrome المدمج المجاني يعمل فقط في متصفح Google Chrome على الكمبيوتر. هذا المتصفح لا يحتويه، لذلك يستخدم دفتر المذاكرة هنا مفتاح Gemini الخاص بك. ويمكنك أيضاً فتح دفتر المذاكرة في Google Chrome لتستخدمه مجاناً وبدون مفتاح.",
+  "Copy the link to open in Chrome": "انسخ الرابط لفتحه في Chrome",
+  "Add your Gemini API key in Settings first, or open Study Notebook in Google Chrome on a computer to use Chrome's free built-in AI.": "أضف مفتاح Gemini API في الإعدادات أولاً، أو افتح دفتر المذاكرة في Google Chrome على الكمبيوتر لتستخدم ذكاء Chrome المدمج المجاني.",
 });
 const RTL_LANGS = ["Arabic", "Hebrew", "Persian", "Urdu", "Pashto", "Uyghur"];
 const originals = new WeakMap();
