@@ -2828,6 +2828,8 @@ function cleanSvg(raw) {
   const out = new XMLSerializer().serializeToString(root);
   return out.replace(/^<svg\b(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
 }
+// Old drawings aren't sent back to Google with the next question: they'd use up the free limit for nothing.
+function noDrawingCode(t) { return String(t || "").replace(/```[ \t]*(?:svg|xml|html)?[ \t]*\n?\s*<svg[\s>][\s\S]*?<\/svg>\s*```|<svg[\s>][\s\S]*?<\/svg>/gi, "(a drawing was shown here)"); }
 function svgUrl(svg) { return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); }
 
 // Pull [[image: ...]] lines and ```svg drawings out of a reply.
@@ -3013,7 +3015,7 @@ async function sendQuestion() {
         { role: "user", parts: [...(await readySourceParts()), { text: "(These are my study files, for when I ask about them.)" }] },
         { role: "model", parts: [{ text: "Got it 👍" }] },
       ]),
-      ...history.slice(-20).map(m => ({ role: m.role, parts: m.role === "user" ? userParts(m) : [{ text: m.text }] })),
+      ...history.slice(-20).map(m => ({ role: m.role, parts: m.role === "user" ? userParts(m) : [{ text: noDrawingCode(m.text) }] })),
       { role: "user", parts: userParts(chatHistory[chatHistory.length - 2]) },
     ];
     // Show the reply as it's being written.
