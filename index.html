@@ -122,7 +122,7 @@
   label, .lbl { display: block; font-weight: 600; font-size: 14px; margin: 0 0 8px; }
 
   /* ---------- App frame ---------- */
-  .app { display: flex; height: calc(100vh / var(--zoom)); }
+  .app { display: flex; height: calc(100vh / var(--zoom)); height: calc(100dvh / var(--zoom)); } /* dvh: the part of the screen you can see, so phone browser bars don't hide the bottom menu */
   .rail {
     width: 246px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 18px 14px 16px;
     background: var(--panel); border-inline-end: 1px solid var(--line); overflow-y: auto; z-index: 5;
@@ -421,6 +421,12 @@
   .md li::marker { color: var(--accent); }
   .md code { background: var(--panel-2); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; font-size: .92em; }
   .md strong { font-weight: 600; }
+  .md pre { margin: 8px 0; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; text-align: left; }
+  .md pre code { background: none; border: 0; padding: 0; font-size: .9em; white-space: pre; }
+  .md-table { margin: 8px 0; overflow-x: auto; }
+  .md table { border-collapse: collapse; font-size: .95em; }
+  .md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: start; vertical-align: top; }
+  .md th { background: var(--panel-2); font-weight: 600; }
 
   /* ---------- Summary, flashcards, quiz toolbars ---------- */
   .kind-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
@@ -871,6 +877,7 @@
     .deck-nav .soft, .deck-nav .primary { min-width: 0; }
     #toasts { bottom: 86px; }
     .composer-hint { display: none; }
+    input, textarea, select { font-size: 16px; } /* smaller text makes iPhones zoom in when you tap a box */
   }
   /* ---------- Final exam ---------- */
   .fsub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 10px; }
@@ -1488,16 +1495,45 @@ function escapeHtml(s) {
 
 // Small, safe Markdown renderer (headings, bold, italics, code, lists, paragraphs).
 function md(text) {
+  // Italics need a letter right after the opening * and right before the closing one, so maths like 3 * 4 * 5 stays as it is.
   const inline = (s) => escapeHtml(s)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    .replace(/(^|[^*\w])\*(?=\S)([^*\n]*?\S)\*(?![*\w])/g, "$1<em>$2</em>");
   const lines = String(text).replace(/\r/g, "").split("\n");
-  let html = "", list = null, para = [];
+  let html = "", list = null, para = [], code = null, table = null;
   const flushPara = () => { if (para.length) { html += "<p dir=\"auto\">" + para.map(inline).join("<br>") + "</p>"; para = []; } };
   const closeList = () => { if (list) { html += `</${list}>`; list = null; } };
-  for (const line of lines) {
+  const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+  const isSep = (row) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(row);
+  const flushTable = () => {
+    if (!table) return;
+    const [head, ...body] = table;
+    html += `<div class="md-table"><table dir="auto"><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>` +
+      body.map(r => `<tr>${r.map(c => `<td>${inline(c)}</td>`).join("")}</tr>`).join("") + "</tbody></table></div>";
+    table = null;
+  };
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
     let m;
+    // Code blocks between ``` lines keep their spaces and line breaks (important for Python).
+    if (code !== null) {
+      if (/^\s*```/.test(line)) { html += `<pre dir="ltr"><code>${escapeHtml(code.join("\n"))}</code></pre>`; code = null; }
+      else code.push(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { flushPara(); closeList(); flushTable(); code = []; continue; }
+    // Tables: a | row, then a |---|---| row.
+    if (table) {
+      if (/^\s*\|/.test(line)) { table.push(cells(line)); continue; }
+      flushTable();
+    }
+    if (/^\s*\|.*\|/.test(line) && lines[li + 1] !== undefined && isSep(lines[li + 1])) {
+      flushPara(); closeList();
+      table = [cells(line)];
+      li++;
+      continue;
+    }
     if ((m = line.match(/^(#{1,4})\s+(.*)/))) {
       flushPara(); closeList();
       const lvl = Math.min(3, m[1].length);
@@ -1506,17 +1542,19 @@ function md(text) {
       flushPara();
       if (list !== "ul") { closeList(); html += "<ul dir=\"auto\">"; list = "ul"; }
       html += `<li>${inline(m[1])}</li>`;
-    } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) {
+    } else if ((m = line.match(/^\s*(\d+)[.)]\s+(.*)/))) {
       flushPara();
-      if (list !== "ol") { closeList(); html += "<ol dir=\"auto\">"; list = "ol"; }
-      html += `<li>${inline(m[1])}</li>`;
+      // Keep the AI's own number, so "1. ... 2. ..." with blank lines between them doesn't show as 1, 1, 1.
+      if (list !== "ol") { closeList(); html += `<ol dir="auto"${m[1] !== "1" ? ` start="${Number(m[1])}"` : ""}>`; list = "ol"; }
+      html += `<li>${inline(m[2])}</li>`;
     } else if (line.trim() === "") {
       flushPara(); closeList();
     } else {
       closeList(); para.push(line);
     }
   }
-  flushPara(); closeList();
+  if (code !== null) html += `<pre dir="ltr"><code>${escapeHtml(code.join("\n"))}</code></pre>`; // still being written
+  flushPara(); closeList(); flushTable();
   return `<div class="md" data-notr>${html}</div>`;
 }
 
@@ -3808,6 +3846,7 @@ function renderSetup() {
   $("p-lang").onclick = (e) => { e.preventDefault(); openSettings("lang"); };
 }
 
+let practiceRun = 0;
 const PRACTICE_SYSTEM = "You are a friendly, accurate school teacher who writes practice questions. " +
   "Match the chosen lesson and difficulty closely. Make sure every correct answer is truly correct. " +
   "Write maths in plain text (like 3/4, x^2, sqrt(9)), never LaTeX.";
@@ -3832,6 +3871,7 @@ async function startPractice() {
   buttons.innerHTML = `<button class="primary" id="p-more">${icon("refresh")}<span>New questions</span></button><button id="p-change">${icon("sliders")}<span>Change settings</span></button>`;
   buttons.querySelector("#p-more").onclick = startPractice;
   buttons.querySelector("#p-change").onclick = renderSetup;
+  const run = ++practiceRun;
   try {
     await streamQuestions([{ role: "user", parts: [{ text:
       `Write ${practice.count} multiple-choice practice questions.\n` + what +
@@ -3841,13 +3881,15 @@ async function startPractice() {
       `(show the working for maths and physics). Vary the questions; don't repeat the same idea.\n` + QUESTION_FORMAT }] }],
       PRACTICE_SYSTEM, $("p-quiz"), practice.count, buttons, sub.emoji + " " + sub.name);
   } catch (e) {
+    // An older practice that failed after you moved on doesn't replace the screen you're on now.
+    if (run !== practiceRun || !$("p-quiz")) return;
     out.innerHTML = `${errorBox(e.message)}<div class="row-btns"><button id="p-back3">${icon("chevron-left", "flip")}<span>Back</span></button></div>`;
     $("p-back3").onclick = renderSetup;
   }
 }
 
 // ---------- Homework and exams (adapted to the student's level) ----------
-let hwBusy = false;
+let hwBusy = false, hwRun = 0;
 const hw = {
   subject: localStorage.getItem("sn.hw.subject") || "Math",
   lesson: localStorage.getItem("sn.hw.lesson") || "",
@@ -3947,7 +3989,10 @@ async function startHomework(isExam) {
     toggleFiles(true);
     return;
   }
+  const run = ++hwRun; // pressing Back or starting again makes this one stale
+  if (exam && exam.running) exam.stop();
   const parts = hw.subject === "__sources" ? [...(await readySourceParts()), { text: hwPrompt(isExam) }] : [{ text: hwPrompt(isExam) }];
+  if (run !== hwRun) return;
   const system = hw.subject === "__sources" ? null : PRACTICE_SYSTEM;
   hwBusy = true;
   const L = splitLabel(label);
@@ -3958,21 +4003,24 @@ async function startHomework(isExam) {
   $("hw-back").onclick = async () => {
     if (exam && exam.running && !(await askConfirm("<span>Leave the exam? It won't be graded.</span>", { danger: true, yes: "Leave" }))) return;
     if (exam) exam.stop();
+    hwRun++;
     hwBusy = false;
     renderHomeworkHome();
   };
+  const box = $("hw-quiz");
   try {
     if (!isExam) {
       const buttons = document.createElement("div");
       buttons.className = "row-btns";
       buttons.innerHTML = `<button class="primary">${icon("pencil")}<span>New homework</span></button>`;
       buttons.querySelector("button").onclick = () => startHomework(false);
-      await streamQuestions([{ role: "user", parts }], system, $("hw-quiz"), hw.count, buttons, label, activeSources());
+      await streamQuestions([{ role: "user", parts }], system, box, hw.count, buttons, label, activeSources());
     } else {
-      await runExam(parts, system, label);
+      // alive: if you leave while the exam is being written, it never starts (and never marks you wrong when its time runs out).
+      await runExam(parts, system, label, { box, alive: () => run === hwRun });
     }
   } catch (e) {
-    if ($("hw-quiz")) $("hw-quiz").innerHTML = errorBox(e.message);
+    if (run === hwRun && box.isConnected) box.innerHTML = errorBox(e.message);
   }
 }
 
@@ -4008,6 +4056,8 @@ async function runExam(parts, system, label, opt) {
 
   // Exam screen: pick answers, nothing is revealed until you submit.
   const minutes = Math.max(3, Math.round(questions.length * 1.5));
+  // The time left comes from the clock, so the timer stays right when the tab is in the background or the phone is locked.
+  const endAt = Date.now() + minutes * 60 * 1000;
   let left = minutes * 60, timerId = null;
   const picks = new Array(questions.length).fill(-1);
   box.innerHTML = "";
@@ -4043,11 +4093,11 @@ async function runExam(parts, system, label, opt) {
   box.appendChild(submit2);
 
   const tick = () => {
+    left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
     const m = Math.floor(left / 60), sec = left % 60;
     const t = inBox("ex-timer");
     if (t) { t.innerHTML = `${icon("clock")}<span data-notr>${m}:${String(sec).padStart(2, "0")}</span>`; t.classList.toggle("low", left <= 60); }
     if (left <= 0) finish(true);
-    left--;
   };
   const finish = (timeUp) => {
     if (!ctl.running) return;
@@ -4812,7 +4862,7 @@ $("question").addEventListener("paste", async (e) => {
   const files = [...(e.clipboardData ? e.clipboardData.items : [])].filter(i => i.type.startsWith("image/")).map(i => i.getAsFile());
   if (files.length) { e.preventDefault(); for (const f of files) await addPendingFile(f); }
 });
-$("question").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendQuestion(); } });
+$("question").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendQuestion(); } });
 $("question").addEventListener("input", fitQuestion);
 $("btn-summary").onclick = makeSummary;
 $("btn-cards").onclick = makeCards;
