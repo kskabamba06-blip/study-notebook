@@ -2538,6 +2538,7 @@ async function renderLocalSettings() {
     try { need = (await Translator.availability({ sourceLanguage: lang, targetLanguage: "en" })) !== "available"; } catch (e) {}
   }
   btn.hidden = !need;
+  $("local-select").hidden = a === "unavailable"; // nothing to choose on a computer that can't run it
   updateStatus();
 }
 async function localDownload() {
