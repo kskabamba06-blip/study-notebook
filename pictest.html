@@ -1,0 +1,235 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>pictest</title>
+<style>body{font:14px Arial;margin:10px} .row{display:flex;gap:16px;flex-wrap:wrap} .col{flex:1;min-width:300px} img{width:200px;height:150px;object-fit:contain;border:1px solid #ccc;background:#fff} figure{display:inline-block;margin:4px;width:200px;font-size:10px;vertical-align:top} h3{margin:14px 0 4px} .svg img{width:420px;height:auto}</style></head><body>
+<h2>Drawings</h2><div class="svg" id="svgs"></div><div id="out"></div>
+<script>
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+// ---------- Real pictures: Wikipedia and Wikimedia Commons (free pictures for learning) ----------
+// Wikimedia only makes thumbnails in a few standard widths, so we always ask for one of those.
+const THUMB_W = [250, 330, 500, 960, 1280, 1920];
+function sizedUrl(p, w) {
+  w = THUMB_W.find(x => x >= w) || 1920;
+  if (p.w && p.w <= w) return p.url;               // the picture is already small enough
+  if (/\.svg$/i.test(p.url) || /\/\d+px-[^/]+$/.test(p.thumb || "")) return (p.thumb || "").replace(/\/\d+px-([^/]+)$/, `/${w}px-$1`) || p.url;
+  return p.url;
+}
+
+const PIC_STOP = new Set("a an the of in on and or for with to from by at is are labeled labelled label diagram picture photo image drawing illustration showing show simple".split(" "));
+const PIC_DIAGRAM = /\b(diagram|labell?ed|chart|structure|parts|cycle|cross.?section|anatomy|process|graph|scheme|schematic)\b/i;
+const PIC_JUNK = /\b(stamp|logo|coat of arms|flag of|banknote|coin|poster|cover|book|scan|page \d|signature|seal|icon|emblem|postcard|newspaper|ticket|plaque|grave|memorial|t-shirt|sticker|cartoon|meme|screenshot)\b/i;
+const picWords = (s) => String(s).toLowerCase().replace(/[_\-(),.:]/g, " ").split(/\s+/).filter(w => w.length > 1 && !PIC_STOP.has(w));
+// Plain text from a bit of HTML (read in a separate, inert page, so nothing in it can run or load).
+const htmlText = (h) => (new DOMParser().parseFromString(String(h || ""), "text/html").body.textContent || "").trim();
+
+function picFromInfo(p, ii) {
+  if (!ii || !/^image\/(jpeg|png|gif|webp|svg)/.test(ii.mime || "")) return null;
+  const md = ii.extmetadata || {};
+  const pic = {
+    url: ii.url, thumb: ii.thumburl || ii.url, w: ii.width || 0, h: ii.height || 0, mime: ii.mime, page: ii.descriptionurl,
+    file: p.title,
+    title: htmlText(md.ObjectName && md.ObjectName.value) || p.title.replace(/^File:/, "").replace(/\.[a-z]+$/i, ""),
+    credit: [htmlText(md.Artist && md.Artist.value), md.LicenseShortName && md.LicenseShortName.value].filter(Boolean).join(" · ").slice(0, 160),
+  };
+  pic.thumb = sizedUrl(pic, 500);   // sharp in the chat, also on phones
+  pic.big = sizedUrl(pic, 960);     // lessons
+  pic.full = sizedUrl(pic, 1920);   // the big viewer (never the huge original)
+  return pic;
+}
+
+const COMMONS = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*";
+const II = "&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiextmetadatafilter=Artist|LicenseShortName|ObjectName&iiurlwidth=500";
+async function getJson(url) { const r = await fetch(url); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }
+
+// The main picture of the best Wikipedia articles: chosen by people, so it's nearly always the right thing.
+async function wikiLeadPictures(query) {
+  const q = picWords(query).join(" ") || query;
+  const d = await getJson("https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=3&prop=pageimages&piprop=name&gsrsearch=" + encodeURIComponent(q));
+  const pages = Object.values((d.query && d.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+  // Only the best article, plus the next one if its title matches the words well.
+  const want = picWords(q);
+  const files = pages.filter((p, i) => p.pageimage && (i === 0 || picWords(p.title).filter(w => want.includes(w)).length >= Math.min(2, want.length)))
+    .slice(0, 2).map(p => "File:" + p.pageimage);
+  if (!files.length) return [];
+  // Pictures only on English Wikipedia (not on Commons) may not be free to share, so they're left out.
+  const info = await getJson(COMMONS + II + "&titles=" + encodeURIComponent(files.join("|")));
+  const byTitle = {};
+  Object.values((info.query && info.query.pages) || {}).forEach(p => { if (p.imageinfo) byTitle[p.title.replace(/_/g, " ")] = picFromInfo(p, p.imageinfo[0]); });
+  const norm = (info.query && info.query.normalized) || [];
+  return files.map(f => { const n = norm.find(x => x.from === f); return byTitle[(n ? n.to : f).replace(/_/g, " ")]; }).filter(Boolean);
+}
+
+// Search Commons and keep the pictures that best match the words: big enough, the right kind, and not a stamp or a scan.
+async function commonsPictures(query) {
+  const d = await getJson(COMMONS + "&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch=" + encodeURIComponent(query + " -filetype:pdf -filetype:tiff") + II);
+  const want = picWords(query), diagram = PIC_DIAGRAM.test(query);
+  return Object.values((d.query && d.query.pages) || {}).map(p => {
+    const pic = picFromInfo(p, p.imageinfo && p.imageinfo[0]);
+    if (!pic) return null;
+    const words = picWords(pic.title + " " + p.title);
+    let score = 40 - (p.index || 0) * 1.5;
+    score += want.filter(w => words.includes(w)).length * 8;
+    if (want.length && !want.some(w => words.includes(w))) score -= 25;
+    if (diagram && /svg|png/.test(pic.mime)) score += 8;
+    if (diagram && /\bsvg\b|diagram|labell?ed/i.test(p.title)) score += 6;
+    if (!diagram && pic.mime === "image/jpeg") score += 3;
+    if (pic.w && (pic.w < 320 || pic.h < 200) && pic.mime !== "image/svg+xml") score -= 30;
+    const ratio = pic.w && pic.h ? pic.w / pic.h : 1;
+    if (ratio > 3.2 || ratio < 0.3) score -= 12;
+    if (PIC_JUNK.test(p.title) && !PIC_JUNK.test(query)) score -= 20;
+    if (pic.mime === "image/gif") score -= 5;
+    pic.score = score;
+    return pic;
+  }).filter(p => p && p.score > 10).sort((a, b) => b.score - a.score);
+}
+
+const picCache = {};
+async function searchPictures(query) {
+  query = String(query).trim().slice(0, 100);
+  if (picCache[query]) return picCache[query];
+  const [lead, found] = await Promise.all([
+    wikiLeadPictures(query).catch(() => []),
+    commonsPictures(query).catch(() => []),
+  ]);
+  const seen = new Set(), pics = [];
+  for (const p of [...lead, ...found]) {
+    const k = p.file.replace(/_/g, " ").toLowerCase();
+    if (!seen.has(k)) { seen.add(k); pics.push(p); }
+  }
+  // If nothing matched, try again with fewer words ("labeled diagram of the human heart" -> "human heart").
+  if (!pics.length) {
+    const short = picWords(query).slice(0, 3).join(" ");
+    if (short && short !== query.toLowerCase()) return (picCache[query] = await searchPictures(short));
+  }
+  return (picCache[query] = pics.slice(0, 4));
+}
+
+// ---------- Drawings the AI makes itself (SVG) ----------
+// Tidies an AI drawing so it always shows: adds what browsers need, takes out anything that isn't a plain drawing.
+function cleanSvg(raw) {
+  let s = String(raw || "").trim().replace(/^```(?:svg|xml)?\s*/i, "").replace(/```$/, "").trim();
+  const a = s.search(/<svg[\s>]/i), b = s.toLowerCase().lastIndexOf("</svg>");
+  if (a < 0 || b < a) return "";
+  s = s.slice(a, b + 6);
+  let doc;
+  try { doc = new DOMParser().parseFromString(s, "image/svg+xml"); } catch (e) { return ""; }
+  let root = doc.documentElement;
+  if (!root || root.nodeName.toLowerCase() !== "svg" || doc.getElementsByTagName("parsererror").length) {
+    // Many AI drawings have small mistakes (like a stray "&"); the HTML parser is kinder.
+    const svgEl = new DOMParser().parseFromString(s.replace(/&(?![a-z#][a-z0-9]*;)/gi, "&amp;"), "text/html").querySelector("svg");
+    if (!svgEl) return "";
+    doc = new DOMParser().parseFromString(new XMLSerializer().serializeToString(svgEl), "image/svg+xml");
+    root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== "svg" || doc.getElementsByTagName("parsererror").length) return "";
+  }
+  const ok = new Set(["svg", "defs", "marker", "g", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan", "title", "lineargradient", "radialgradient", "stop", "pattern", "clippath", "use"]);
+  [...root.querySelectorAll("*")].forEach(el => { if (!ok.has(el.localName.toLowerCase())) el.remove(); });
+  [root, ...root.querySelectorAll("*")].forEach(el => {
+    [...el.attributes].forEach(at => {
+      const n = at.name.toLowerCase(), v = at.value;
+      if (n.startsWith("on") || n === "style" && /url\(\s*['"]?(?!#)|expression|@import/i.test(v) ||
+          /href$/.test(n) && !/^#/.test(v.trim())) el.removeAttribute(at.name);
+    });
+  });
+  if (root.querySelectorAll("*").length < 2) return "";
+  // Size: keep the AI's viewBox, or make one from width and height.
+  let vb = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (vb.length !== 4 || vb.some(n => !isFinite(n)) || vb[2] <= 0 || vb[3] <= 0) {
+    const w = parseFloat(root.getAttribute("width")) || 640, h = parseFloat(root.getAttribute("height")) || 400;
+    vb = [0, 0, w, h];
+    root.setAttribute("viewBox", vb.join(" "));
+  }
+  // A real size, so the picture is sharp and keeps its shape everywhere (phones too).
+  const k = 1280 / Math.max(vb[2], vb[3]);
+  root.setAttribute("width", Math.round(vb[2] * k));
+  root.setAttribute("height", Math.round(vb[3] * k));
+  root.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  if (!root.getAttribute("font-family")) root.setAttribute("font-family", "Arial, Helvetica, sans-serif");
+  // Always a white background, so it can be read in dark mode too.
+  root.setAttribute("style", ((root.getAttribute("style") || "").replace(/;?\s*$/, ";") + "background:#fff").replace(/^;/, ""));
+  const out = new XMLSerializer().serializeToString(root);
+  return out.replace(/^<svg\b(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+}
+function svgUrl(svg) { return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); }
+
+
+// Find pictures on Wikimedia Commons (free pictures for learning).
+const picCacheOld = {};
+async function searchPicturesOld(query) {
+  if (picCacheOld[query]) return picCacheOld[query];
+  const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search" +
+    "&gsrnamespace=6&gsrlimit=8&gsrsearch=" + encodeURIComponent(query) +
+    "&prop=imageinfo&iiprop=url|mime|extmetadata&iiextmetadatafilter=Artist|LicenseShortName|ObjectName&iiurlwidth=480";
+  const res = await fetch(url);
+  const data = await res.json();
+  const pages = Object.values((data.query && data.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+  const stripOld = (h) => { const d = document.createElement("div"); d.innerHTML = h || ""; return d.textContent.trim(); };
+  const pics = pages.map(p => {
+    const ii = p.imageinfo && p.imageinfo[0];
+    if (!ii || !/^image\/(jpeg|png|gif|webp|svg)/.test(ii.mime || "")) return null;
+    const md = ii.extmetadata || {};
+    return {
+      thumb: ii.thumburl || ii.url, full: ii.url, page: ii.descriptionurl,
+      title: stripOld(md.ObjectName && md.ObjectName.value) || p.title.replace(/^File:/, "").replace(/\.[a-z]+$/i, ""),
+      credit: [stripOld(md.Artist && md.Artist.value), md.LicenseShortName && md.LicenseShortName.value].filter(Boolean).join(" · "),
+    };
+  }).filter(Boolean).slice(0, 3);
+  picCacheOld[query] = pics;
+  return pics;
+}
+
+
+function cleanSvg(raw) {
+  let s = String(raw || "").trim().replace(/^```(?:svg|xml)?\s*/i, "").replace(/```$/, "").trim();
+  const a = s.search(/<svg[\s>]/i), b = s.toLowerCase().lastIndexOf("</svg>");
+  if (a < 0 || b < a) return "";
+  s = s.slice(a, b + 6);
+  let doc;
+  try { doc = new DOMParser().parseFromString(s, "image/svg+xml"); } catch (e) { return ""; }
+  let root = doc.documentElement;
+  if (!root || root.nodeName.toLowerCase() !== "svg" || doc.getElementsByTagName("parsererror").length) {
+    // Many AI drawings have small mistakes (like a stray "&"); the HTML parser is kinder.
+    const svgEl = new DOMParser().parseFromString(s.replace(/&(?![a-z#][a-z0-9]*;)/gi, "&amp;"), "text/html").querySelector("svg");
+    if (!svgEl) return "";
+    doc = new DOMParser().parseFromString(new XMLSerializer().serializeToString(svgEl), "image/svg+xml");
+    root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== "svg" || doc.getElementsByTagName("parsererror").length) return "";
+  }
+  const ok = new Set(["svg", "defs", "marker", "g", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan", "title", "lineargradient", "radialgradient", "stop", "pattern", "clippath", "use"]);
+  [...root.querySelectorAll("*")].forEach(el => { if (!ok.has(el.localName.toLowerCase())) el.remove(); });
+  [root, ...root.querySelectorAll("*")].forEach(el => {
+    [...el.attributes].forEach(at => {
+      const n = at.name.toLowerCase(), v = at.value;
+      if (n.startsWith("on") || n === "style" && /url\(\s*['"]?(?!#)|expression|@import/i.test(v) ||
+          /href$/.test(n) && !/^#/.test(v.trim())) el.removeAttribute(at.name);
+    });
+  });
+  if (root.querySelectorAll("*").length < 2) return "";
+  // Size: keep the AI's viewBox, or make one from width and height.
+  let vb = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (vb.length !== 4 || vb.some(n => !isFinite(n)) || vb[2] <= 0 || vb[3] <= 0) {
+    const w = parseFloat(root.getAttribute("width")) || 640, h = parseFloat(root.getAttribute("height")) || 400;
+    vb = [0, 0, w, h];
+    root.setAttribute("viewBox", vb.join(" "));
+  }
+  // A real size, so the picture is sharp and keeps its shape everywhere (phones too).
+  const k = 1280 / Math.max(vb[2], vb[3]);
+  root.setAttribute("width", Math.round(vb[2] * k));
+  root.setAttribute("height", Math.round(vb[3] * k));
+  root.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  if (!root.getAttribute("font-family")) root.setAttribute("font-family", "Arial, Helvetica, sans-serif");
+  // Always a white background, so it can be read in dark mode too.
+  root.setAttribute("style", ((root.getAttribute("style") || "").replace(/;?\s*$/, ";") + "background:#fff").replace(/^;/, ""));
+  const out = new XMLSerializer().serializeToString(root);
+  return out.replace(/^<svg\b(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+}
+function svgUrl(svg){return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);}
+
+const Q=["volcano", "plant cell diagram labeled", "human heart diagram", "water cycle diagram", "photosynthesis diagram", "Mount Fuji", "Isaac Newton", "solar system", "mitochondria structure", "Kaaba Mecca", "DNA double helix", "layers of the earth diagram"];
+const SV=["<svg viewBox='0 0 640 400'><rect width='640' height='400' fill='#ffffff'/><defs><marker id='a' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path d='M0,0 L10,5 L0,10 z' fill='#334155'/></marker></defs><line x1='60' y1='340' x2='600' y2='340' stroke='#334155' stroke-width='3' marker-end='url(#a)'/><line x1='80' y1='360' x2='80' y2='40' stroke='#334155' stroke-width='3' marker-end='url(#a)'/><path d='M100,320 Q 300,-80 560,320' fill='none' stroke='#4f46e5' stroke-width='4'/><text x='590' y='370' font-size='18'>x</text><text x='95' y='50' font-size='18'>y</text><text x='330' y='110' font-size='18' fill='#1e293b'>y = -x\u00b2 + 4x</text></svg>", "<svg width='640' height='400'><rect width='640' height='400' fill='#fff'/><circle cx='320' cy='200' r='110' fill='#d1fae5' stroke='#10b981' stroke-width='4'/><circle cx='320' cy='200' r='40' fill='#e0e7ff' stroke='#4f46e5' stroke-width='3'/><line x1='360' y1='200' x2='500' y2='120' stroke='#64748b' stroke-width='2'/><text x='505' y='120' font-size='20' fill='#1e293b'>\u0627\u0644\u0646\u0648\u0627\u0629</text><line x1='420' y1='260' x2='510' y2='320' stroke='#64748b' stroke-width='2'/><text x='515' y='325' font-size='20' fill='#1e293b'>\u0627\u0644\u063a\u0634\u0627\u0621 & \u0627\u0644\u0633\u064a\u062a\u0648\u0628\u0644\u0627\u0632\u0645</text></svg>"];
+SV.forEach(s=>{const c=cleanSvg(s);const i=document.createElement('img');i.src=svgUrl(c);document.getElementById('svgs').appendChild(i);});
+const fig=p=>`<figure><img src="${escapeHtml(p.thumb)}"><br>${escapeHtml(p.title).slice(0,60)}</figure>`;
+(async()=>{for(const q of Q){const [o,n]=await Promise.all([searchPicturesOld(q).catch(e=>[]),searchPictures(q).catch(e=>{console.error(e);return []})]);
+document.getElementById('out').insertAdjacentHTML('beforeend',`<h3>${escapeHtml(q)}</h3><div class="row"><div class="col"><b>OLD</b><br>${o.map(fig).join('')}</div><div class="col"><b>NEW</b><br>${n.map(fig).join('')}</div></div>`);}
+document.title='pictest done';})();
+</script></body></html>
