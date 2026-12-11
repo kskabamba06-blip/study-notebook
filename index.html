@@ -2692,6 +2692,7 @@ function sizedUrl(p, w) {
 
 const PIC_STOP = new Set("a an the of in on and or for with to from by at is are labeled labelled label diagram picture photo image drawing illustration showing show simple".split(" "));
 const PIC_DIAGRAM = /\b(diagram|labell?ed|chart|structure|parts|cycle|cross.?section|anatomy|process|graph|scheme|schematic)\b/i;
+const PIC_LANGS = new Set("ar az be bg bn ca cs da de el en eo es et eu fa fi fr gl he hi hr hu hy id it ja ka kk ko lt lv mk ml mn ms nl pl pt ro ru sk sl sq sr sv ta te th tr uk ur uz vi zh".split(" "));
 const PIC_JUNK = /\b(stamp|logo|coat of arms|flag of|banknote|coin|poster|cover|book|scan|page \d|signature|seal|icon|emblem|postcard|newspaper|ticket|plaque|grave|memorial|t-shirt|sticker|cartoon|meme|screenshot)\b/i;
 const picWords = (s) => String(s).toLowerCase().replace(/[_\-(),.:]/g, " ").split(/\s+/).filter(w => w.length > 1 && !PIC_STOP.has(w));
 // Plain text from a bit of HTML (read in a separate, inert page, so nothing in it can run or load).
@@ -2721,10 +2722,8 @@ async function wikiLeadPictures(query) {
   const q = picWords(query).join(" ") || query;
   const d = await getJson("https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=3&prop=pageimages&piprop=name&gsrsearch=" + encodeURIComponent(q));
   const pages = Object.values((d.query && d.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
-  // Only the best article, plus the next one if its title matches the words well.
-  const want = picWords(q);
-  const files = pages.filter((p, i) => p.pageimage && (i === 0 || picWords(p.title).filter(w => want.includes(w)).length >= Math.min(2, want.length)))
-    .slice(0, 2).map(p => "File:" + p.pageimage);
+  // Only the best article: the next ones are often about something else ("Effects of climate change on the water cycle").
+  const files = pages.slice(0, 1).filter(p => p.pageimage).map(p => "File:" + p.pageimage);
   if (!files.length) return [];
   // Pictures only on English Wikipedia (not on Commons) may not be free to share, so they're left out.
   const info = await getJson(COMMONS + II + "&titles=" + encodeURIComponent(files.join("|")));
@@ -2738,6 +2737,7 @@ async function wikiLeadPictures(query) {
 async function commonsPictures(query) {
   const d = await getJson(COMMONS + "&generator=search&gsrnamespace=6&gsrlimit=20&gsrsearch=" + encodeURIComponent(query + " -filetype:pdf -filetype:tiff") + II);
   const want = picWords(query), diagram = PIC_DIAGRAM.test(query);
+  const myLang = { Arabic: "ar", French: "fr", Spanish: "es", German: "de", Turkish: "tr", Urdu: "ur", Persian: "fa", Indonesian: "id", Malay: "ms", Hindi: "hi" }[typeof uiLang === "function" ? uiLang() : ""] || "en";
   return Object.values((d.query && d.query.pages) || {}).map(p => {
     const pic = picFromInfo(p, p.imageinfo && p.imageinfo[0]);
     if (!pic) return null;
@@ -2753,6 +2753,9 @@ async function commonsPictures(query) {
     if (ratio > 3.2 || ratio < 0.3) score -= 12;
     if (PIC_JUNK.test(p.title) && !PIC_JUNK.test(query)) score -= 20;
     if (pic.mime === "image/gif") score -= 5;
+    // Diagrams often come in many languages ("Heart diagram-fa.svg"): prefer the app's language, then English.
+    const lang = ((p.title.match(/[-_ (]([a-z]{2})\)?\.[a-z]+$/i) || [])[1] || "").toLowerCase();
+    if (PIC_LANGS.has(lang)) score += lang === myLang ? 10 : lang === "en" ? 5 : -10;
     pic.score = score;
     return pic;
   }).filter(p => p && p.score > 10).sort((a, b) => b.score - a.score);
